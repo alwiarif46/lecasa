@@ -117,7 +117,8 @@ export function seedData() {
     StaffPayment: staffPayments, ExpenseCategory: categories, Expense: expenses,
   };
   const withSites = { ...base, ...seedSites(base) };
-  return { ...withSites, ...seedContractors(withSites) };
+  const withCons = { ...withSites, ...seedContractors(withSites) };
+  return { ...withCons, ...seedCheckins(withCons) };
 }
 
 // Sample sites, built from whatever parties and staff exist.
@@ -139,10 +140,11 @@ export function seedSites(data) {
   const p = (i) => parties[i] || {};
   const s = (i) => staff[i] || {};
 
+  const pt = (i) => SEED_SITE_POINTS[i];
   const sites = [
-    r({ name: "Greenfield Towers, Block B", party_id: p(1).id, party_name: p(1).name || "Greenfield Builders", address: "Rajbagh", city: "Srinagar", site_type: "new_install", stage: "installation", progress: 62, status: "active", start_date: shift(-20), target_date: shift(6), value: 640000, notes: "42 windows, 12 doors across 6 floors." }),
-    r({ name: "Kapoor Residence", party_id: p(2).id, party_name: p(2).name || "Kapoor Residence", address: "Sector 50", city: "Noida", site_type: "replacement", stage: "measurement", progress: 10, status: "active", start_date: shift(-5), target_date: shift(25), value: 185000, notes: "Replace old aluminium sliders." }),
-    r({ name: "Shreeji showroom", party_id: p(0).id, party_name: p(0).name || "Shreeji Interiors", address: "Ring Road", city: "Surat", site_type: "new_install", stage: "fabrication", progress: 40, status: "active", start_date: shift(-12), target_date: shift(-1), value: 260000 }),
+    r({ ...pt(0), name: "Greenfield Towers, Block B", party_id: p(1).id, party_name: p(1).name || "Greenfield Builders", address: "Rajbagh", city: "Srinagar", site_type: "new_install", stage: "installation", progress: 62, status: "active", start_date: shift(-20), target_date: shift(6), value: 640000, notes: "42 windows, 12 doors across 6 floors." }),
+    r({ ...pt(1), name: "Kapoor Residence", party_id: p(2).id, party_name: p(2).name || "Kapoor Residence", address: "Sector 50", city: "Noida", site_type: "replacement", stage: "measurement", progress: 10, status: "active", start_date: shift(-5), target_date: shift(25), value: 185000, notes: "Replace old aluminium sliders." }),
+    r({ ...pt(2), name: "Shreeji showroom", party_id: p(0).id, party_name: p(0).name || "Shreeji Interiors", address: "Ring Road", city: "Surat", site_type: "new_install", stage: "fabrication", progress: 40, status: "active", start_date: shift(-12), target_date: shift(-1), value: 260000 }),
   ];
   const [a, b, c] = sites;
   const assign = (site, st, role) => st.id && r({ site_id: site.id, site_name: site.name, staff_id: st.id, staff_name: st.name, role, from_date: site.start_date, active: true });
@@ -211,4 +213,34 @@ export function seedContractors(data) {
   const pay = (c, j, amount, date, type) => r({ contractor_id: c.id, contractor_name: c.name, job_id: j?.id || "", site_id: j?.site_id || "", site_name: j?.site_name || "", amount, date, mode: "cash", type }, date);
   const payments = [pay(rafiq, j1, 10000, shift(-6), "advance"), pay(gulzar, j3, 3000, shift(-5), "payment")];
   return { Contractor: contractors, ContractorJob: jobs, ContractorLog: logs, ContractorPayment: payments };
+}
+
+// Site GPS points and today's sample check-ins.
+export const SEED_SITE_POINTS = [
+  { lat: 34.0716, lng: 74.8236, radius: 200, start_time: "09:30" }, // Rajbagh, Srinagar
+  { lat: 28.5703, lng: 77.3622, radius: 150, start_time: "10:00" }, // Sector 50, Noida
+  { lat: 21.1959, lng: 72.8302, radius: 200, start_time: "09:30" }, // Ring Road, Surat
+];
+
+export function seedCheckins(data) {
+  let k = 0;
+  const today = todayISO();
+  const sites = (data.Site || []).filter((s) => String(s.id).startsWith("site-seed"));
+  const staff = data.Staff || [];
+  const cons = data.Contractor || [];
+  const at = (hhmm) => new Date(`${today}T${hhmm}:00`).toISOString();
+  const row = (person, type, site, kind, hhmm, dLat, dLng, within, distance) => {
+    k += 1;
+    return {
+      id: `chk-seed${k}`, created_date: at(hhmm), updated_date: at(hhmm), created_by_id: "local-owner",
+      person_id: person.id, person_name: person.name, person_type: type, site_id: site.id, site_name: site.name,
+      kind, date: today, time: hhmm, at: at(hhmm), lat: site.lat + dLat, lng: site.lng + dLng, accuracy: 12, distance_m: distance, within,
+    };
+  };
+  const [a] = sites;
+  const rows = [];
+  if (a && staff[0]) rows.push(row(staff[0], "staff", a, "in", "09:12", 0.0004, 0.0003, true, 52));
+  if (a && staff[2]) rows.push(row(staff[2], "staff", a, "in", "09:48", -0.0006, 0.0002, true, 69));
+  if (a && cons[0]) rows.push(row(cons[0], "contractor", a, "in", "09:20", 0.019, 0.003, false, 2131));
+  return { SiteCheckin: rows };
 }

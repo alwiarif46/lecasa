@@ -10,6 +10,9 @@ Operations app for a UPVC doors and windows factory: parties, suppliers, GST inv
 
 - **Contractors** (`#/contractors`): outside crews hired per site, paid by the day (days × rate), per sqft (sqft × rate) or a fixed amount (earned as % finished). Each contractor has jobs, a work log, payments and a balance due. Contractors show on the site page, the team board and the site timeline.
 
+- **Site check-in** (`#/checkin`, "My day"): staff and contractors pick their name once on their phone, agree to location use, and tap Check in / Check out. The GPS point and time are saved with the distance from the site. Staff check-ins also mark attendance.
+- **Field tracking** (`#/tracking`): who is on site, away from site, not checked in or late, on a free OpenStreetMap map. Each site has a check-in point, an allowed distance and a work start time (Edit site). Location is taken only on tap, never in the background. GPS needs the app served over https (for example Vercel); the claude.ai preview blocks location and map tiles.
+
 Pay rules for contractors live in `src/lib/contractors.js`. Health rules live in `src/lib/sites.js`. A site needs attention when an item is overdue, a high issue is open, the target date has passed, no update came in for 2 days, or no one is assigned.
 
 ## Run

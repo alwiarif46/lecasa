@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { formatDate, inr, todayISO } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { DEFAULT_RADIUS, DEFAULT_START, STATUS, dayStatus, fmtDistance, siteHasLocation } from "@/lib/geo";
 import { HEALTH_TONE, PENDING_TYPES, PRIORITIES, SITE_ROLES, STAGES, daysBetween, groupBy, isOpenIssue, isOverdue, siteHealth, stageLabel } from "@/lib/sites";
 
 export const SitesRoute = page("/sites", SitesPage);
@@ -48,6 +49,7 @@ function useSiteData() {
   const clogs = useCollection("ContractorLog", { ...big, sort: "-date" });
   const cpay = useCollection("ContractorPayment", { ...big, sort: "-date" });
   const today = todayISO();
+  const checkins = useCollection("SiteCheckin", { ...big, query: { date: today }, sort: "at" });
 
   const by = useMemo(() => {
     const activeTeam = team.items.filter((a) => a.active);
@@ -72,11 +74,11 @@ function useSiteData() {
     [sites.items, by, today]
   );
 
-  const reload = () => [sites, team, updates, issues, pending, contractors, cjobs, clogs, cpay].forEach((c) => c.reload());
+  const reload = () => [sites, team, updates, issues, pending, contractors, cjobs, clogs, cpay, checkins].forEach((c) => c.reload());
   const loading = [sites, team, updates, issues, pending].some((c) => c.loading);
   return {
     sites: enriched, staff: staff.items, parties: parties.items, team: by.activeTeam, allTeam: team.items, issues: issues.items, pending: pending.items,
-    contractors: contractors.items, cjobs: cjobs.items, clogs: clogs.items, cpay: cpay.items, loading, reload, today,
+    contractors: contractors.items, cjobs: cjobs.items, clogs: clogs.items, cpay: cpay.items, checkins: checkins.items, loading, reload, today,
   };
 }
 
@@ -218,6 +220,14 @@ function buildAttention(d) {
     const silent = last ? daysBetween(last, d.today) : null;
     if (silent === null || silent >= 2) out.push({ key: `u${s.id}`, site: s, level: 1, text: last ? `No update for ${silent} days` : "No update posted yet", who: s.team.map((t) => t.staff_name).join(", ") || "", tag: "silent" });
     if (!s.team.length && !s.crews.length) out.push({ key: `t${s.id}`, site: s, level: 2, text: "No one assigned to this site", tag: "team" });
+    const deployed = [
+      ...s.team.map((t) => ({ key: `s${t.id}`, id: t.staff_id, name: t.staff_name, type: "staff", site: s })),
+      ...s.crews.map((j) => ({ key: `c${j.id}`, id: j.contractor_id, name: j.contractor_name, type: "contractor", site: s })),
+    ];
+    dayStatus(deployed, d.checkins).forEach((r) => {
+      if (r.state === "away") out.push({ key: `g${r.key}${s.id}${r.id}`, site: s, level: 3, text: `${r.name} checked in ${fmtDistance(r.last.distance_m)} away from the site`, who: `at ${r.last.time}`, tag: "location", href: "/tracking" });
+      else if (r.state === "missing") out.push({ key: `m${s.id}${r.id}`, site: s, level: 2, text: `${r.name} has not checked in today`, who: `work starts ${s.start_time || DEFAULT_START}`, tag: "location", href: "/tracking" });
+    });
     s.crews.forEach((j) => {
       const lastLog = d.clogs.find((l) => l.job_id === j.id)?.date || j.start_date;
       const gap = lastLog ? daysBetween(lastLog, d.today) : 0;
@@ -447,6 +457,8 @@ function SiteDetailPage() {
         </div>
 
         <div className="space-y-5">
+          {site.team.length || site.crews.length ? <TodayAtSite site={site} checkins={d.checkins} /> : null}
+
           <TableCard title="Team on site" subtitle={site.team.length || site.crews.length ? `${site.team.length} staff · ${site.crews.length} contractor${site.crews.length === 1 ? "" : "s"}` : "No one assigned"} action={<Button variant="outline" className="gap-1.5" onClick={() => openD("assign")}><UserPlus className="h-4 w-4" /> Assign</Button>}>
             {site.crews.length ? (
               <ul className="divide-y divide-border border-t border-border">
@@ -484,6 +496,7 @@ function SiteDetailPage() {
             <Info k="Started" v={formatDate(site.start_date)} />
             <Info k="Target" v={formatDate(site.target_date)} />
             <Info k="Value" v={site.value ? inr(site.value) : ""} />
+            <Info k="Check-in point" v={siteHasLocation(site) ? `${Number(site.lat).toFixed(4)}, ${Number(site.lng).toFixed(4)} · within ${site.radius || DEFAULT_RADIUS} m · starts ${site.start_time || DEFAULT_START}` : "Not set (Edit to add)"} icon={MapPin} />
             {site.jobs.length ? <Info k="Contractor cost so far" v={inr(ledger(site.jobs, d.clogs, []).earned)} /> : null}
             <Info k="Status" v={label([{ value: "active", label: "Active" }, { value: "on_hold", label: "On hold" }, { value: "completed", label: "Completed" }], site.status)} />
             {site.notes ? <p className="border-t border-border pt-2 text-muted-foreground">{site.notes}</p> : null}
@@ -530,6 +543,30 @@ function SiteDetailPage() {
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+function TodayAtSite({ site, checkins }) {
+  const deployed = [
+    ...site.team.map((t) => ({ key: `s${t.id}`, id: t.staff_id, name: t.staff_name, type: "staff", site })),
+    ...site.crews.map((j) => ({ key: `c${j.id}`, id: j.contractor_id, name: j.contractor_name, type: "contractor", site })),
+  ];
+  const rows = dayStatus(deployed, checkins);
+  const here = rows.filter((r) => r.state === "on_site").length;
+  return (
+    <TableCard title="Today at site" subtitle={`${here} of ${rows.length} on site now`} action={<Link to="/tracking" className="text-[13px] font-semibold text-clay hover:underline">Field tracking</Link>}>
+      <ul className="divide-y divide-border border-t border-border">
+        {rows.map((r) => (
+          <li key={r.key} className="flex items-center justify-between gap-2 px-5 py-2.5">
+            <span className="min-w-0">
+              <span className="block truncate text-[14px] font-medium">{r.name}</span>
+              <span className="block text-[12px] text-muted-foreground">{r.firstIn ? `In ${r.firstIn.time}${r.late ? " (late)" : ""}${r.last?.distance_m != null ? ` · ${fmtDistance(r.last.distance_m)} from site` : ""}` : "No check-in yet"}</span>
+            </span>
+            <StatusPill label={STATUS[r.state].label} tone={STATUS[r.state].tone} className="shrink-0" />
+          </li>
+        ))}
+      </ul>
+    </TableCard>
   );
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Camera, X } from "lucide-react";
+import { Camera, X, LocateFixed } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import FormDialog from "@/components/common/FormDialog";
 import { Field } from "@/components/common/small";
@@ -11,6 +11,7 @@ import { todayISO } from "@/lib/format";
 import { compressPhoto } from "@/lib/photos";
 import { PENDING_TYPES, PRIORITIES, SITE_ROLES, SITE_STATUS, STAGES } from "@/lib/sites";
 import { cn } from "@/lib/utils";
+import { DEFAULT_RADIUS, DEFAULT_START, getPosition, parseLocation, siteHasLocation } from "@/lib/geo";
 
 const fail = (err, what) => toast.error(err?.code === "quota" ? "Storage is full. Remove old photos or move to the shared database." : `Could not save this ${what}`);
 const staffOptions = (staff) => staff.filter((s) => s.status !== "inactive").map((s) => ({ value: s.id, label: s.role ? `${s.name} · ${s.role}` : s.name }));
@@ -58,13 +59,35 @@ export function PhotoPicker({ photos, onChange, max = 4 }) {
 
 /* ---------- Site ---------- */
 
-const SITE_BLANK = { name: "", party_id: "", address: "", city: "", stage: "survey", status: "active", start_date: "", target_date: "", value: "", contact_name: "", contact_phone: "", hold_reason: "", notes: "" };
+const SITE_BLANK = { name: "", party_id: "", address: "", city: "", stage: "survey", status: "active", start_date: "", target_date: "", value: "", contact_name: "", contact_phone: "", hold_reason: "", notes: "", lat: "", lng: "", radius: DEFAULT_RADIUS, start_time: DEFAULT_START };
 
 export function SiteDialog({ open, onOpenChange, record, parties = [], onSaved }) {
   const [form, setForm] = useState(SITE_BLANK);
   const [saving, setSaving] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const [paste, setPaste] = useState("");
+  const useHere = async () => {
+    setLocating(true);
+    try {
+      const pos = await getPosition();
+      setForm((f) => ({ ...f, lat: pos.lat.toFixed(6), lng: pos.lng.toFixed(6) }));
+      toast.success(`Location set (accurate to about ${pos.accuracy} m)`);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setLocating(false);
+    }
+  };
+  const applyPaste = (text) => {
+    setPaste(text);
+    const p = parseLocation(text);
+    if (p) setForm((f) => ({ ...f, lat: p.lat.toFixed(6), lng: p.lng.toFixed(6) }));
+  };
   useEffect(() => {
-    if (open) setForm(record ? { ...SITE_BLANK, ...record } : { ...SITE_BLANK, start_date: todayISO() });
+    if (open) {
+      setForm(record ? { ...SITE_BLANK, ...record } : { ...SITE_BLANK, start_date: todayISO() });
+      setPaste("");
+    }
   }, [open, record]);
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const setVal = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
@@ -75,7 +98,10 @@ export function SiteDialog({ open, onOpenChange, record, parties = [], onSaved }
     const party = parties.find((p) => p.id === form.party_id);
     setSaving(true);
     try {
-      const payload = { ...form, name: form.name.trim(), party_name: party?.name || form.party_name || "", value: Number(form.value) || 0 };
+      const payload = {
+        ...form, name: form.name.trim(), party_name: party?.name || form.party_name || "", value: Number(form.value) || 0,
+        lat: form.lat === "" ? "" : Number(form.lat), lng: form.lng === "" ? "" : Number(form.lng), radius: Number(form.radius) || DEFAULT_RADIUS,
+      };
       const saved = record?.id ? await base44.entities.Site.update(record.id, payload) : await base44.entities.Site.create(payload);
       toast.success(record?.id ? "Site updated" : "Site added");
       onOpenChange(false);
@@ -103,6 +129,24 @@ export function SiteDialog({ open, onOpenChange, record, parties = [], onSaved }
         <Field label="Start date"><Input id="site-start" type="date" value={form.start_date} onChange={set("start_date")} /></Field>
         <Field label="Target finish date"><Input id="site-target" type="date" value={form.target_date} onChange={set("target_date")} /></Field>
         <Field label="Notes" className="sm:col-span-2"><Textarea id="site-notes" value={form.notes} onChange={set("notes")} rows={2} placeholder="Scope, floors, special instructions" /></Field>
+        <div className="rounded-lg border border-border p-4 sm:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-[13px] font-semibold">Site location for check-in</p>
+              <p className="text-[12px] text-muted-foreground">{siteHasLocation(form) ? `Set: ${Number(form.lat).toFixed(5)}, ${Number(form.lng).toFixed(5)}` : "Not set. People can check in, but distance can't be verified."}</p>
+            </div>
+            <button type="button" onClick={useHere} disabled={locating} className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-input bg-card px-3 text-[13px] font-semibold hover:bg-muted">
+              <LocateFixed className="h-4 w-4" /> {locating ? "Locating…" : "Use my current location"}
+            </button>
+          </div>
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="Or paste a Google Maps link" className="sm:col-span-2"><Input id="site-paste" value={paste} onChange={(e) => applyPaste(e.target.value)} placeholder="https://maps.google.com/… or 34.0700, 74.8160" /></Field>
+            <Field label="Latitude"><Input id="site-lat" value={form.lat} onChange={set("lat")} inputMode="decimal" /></Field>
+            <Field label="Longitude"><Input id="site-lng" value={form.lng} onChange={set("lng")} inputMode="decimal" /></Field>
+            <Field label="Allowed distance (m)" hint="Check-ins farther than this are flagged."><Input id="site-radius" type="number" min="50" value={form.radius} onChange={set("radius")} /></Field>
+            <Field label="Work starts at" hint="Late and missing flags use this time."><Input id="site-start-time" type="time" value={form.start_time} onChange={set("start_time")} /></Field>
+          </div>
+        </div>
       </div>
     </FormDialog>
   );
