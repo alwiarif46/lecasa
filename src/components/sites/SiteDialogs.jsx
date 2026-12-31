@@ -293,30 +293,47 @@ export function PendingDialog({ open, onOpenChange, site, record, staff = [], on
 
 /* ---------- Team assignment ---------- */
 
+// Guess a site role from the staff designation, so most rows need no change.
+const guessRole = (st) => {
+  const r = String(st?.role || "").toLowerCase();
+  return SITE_ROLES.find((x) => r.includes(x.value))?.value || (r.includes("fabricat") ? "technician" : "fitter");
+};
+
 export function AssignDialog({ open, onOpenChange, site, sites = [], staffMember, staff = [], current = [], onSaved }) {
-  // Either assign people to one site, or one person to a site.
+  // From a site: tick several people. From a person: pick the site.
   const [siteId, setSiteId] = useState("");
-  const [staffId, setStaffId] = useState("");
-  const [role, setRole] = useState("fitter");
+  const [picked, setPicked] = useState({}); // staffId -> role
   const [saving, setSaving] = useState(false);
+  const people = staff.filter((s) => s.status !== "inactive");
+
   useEffect(() => {
-    if (open) {
-      setSiteId(site?.id || "");
-      setStaffId(staffMember?.id || "");
-      setRole("fitter");
-    }
+    if (!open) return;
+    setSiteId(site?.id || "");
+    setPicked(staffMember?.id ? { [staffMember.id]: guessRole(staffMember) } : {});
   }, [open, site, staffMember]);
+
+  const onSite = (id) => current.some((a) => a.active && a.site_id === siteId && a.staff_id === id);
+  const elsewhere = (id) => current.filter((a) => a.active && a.staff_id === id && a.site_id !== siteId).map((a) => a.site_name);
+  const toggle = (st) =>
+    setPicked((p) => {
+      const next = { ...p };
+      if (next[st.id]) delete next[st.id];
+      else next[st.id] = guessRole(st);
+      return next;
+    });
+  const chosen = Object.keys(picked).filter((id) => !onSite(id));
 
   const submit = async (e) => {
     e.preventDefault();
-    if (!siteId || !staffId) return toast.error("Pick both the site and the person");
-    if (current.some((a) => a.active && a.site_id === siteId && a.staff_id === staffId)) return toast.error("Already on this site");
+    if (!siteId) return toast.error("Pick the site");
+    if (!chosen.length) return toast.error("Tick at least one person who is not already on this site");
     setSaving(true);
     try {
-      const st = staff.find((s) => s.id === staffId);
       const sname = sites.find((s) => s.id === siteId)?.name || site?.name || "";
-      await base44.entities.SiteAssignment.create({ site_id: siteId, site_name: sname, staff_id: staffId, staff_name: st?.name || "", role, from_date: todayISO(), active: true });
-      toast.success(`${st?.name || "Staff"} assigned to ${sname}`);
+      await base44.entities.SiteAssignment.bulkCreate(
+        chosen.map((id) => ({ site_id: siteId, site_name: sname, staff_id: id, staff_name: nameOf(staff, id), role: picked[id], from_date: todayISO(), active: true }))
+      );
+      toast.success(chosen.length === 1 ? `${nameOf(staff, chosen[0])} assigned to ${sname}` : `${chosen.length} people assigned to ${sname}`);
       onOpenChange(false);
       onSaved?.();
     } catch (err) {
@@ -326,25 +343,53 @@ export function AssignDialog({ open, onOpenChange, site, sites = [], staffMember
     }
   };
 
-  const busy = (id) => current.filter((a) => a.active && a.staff_id === id).map((a) => a.site_name);
   return (
-    <FormDialog open={open} onOpenChange={onOpenChange} onSubmit={submit} submitting={saving} title="Assign to site" description="People on a site see it in their list and are expected to report from it." submitLabel="Assign">
+    <FormDialog open={open} onOpenChange={onOpenChange} onSubmit={submit} submitting={saving} title="Assign to site" description="Tick everyone working at this site and set their role." submitLabel={chosen.length > 1 ? `Assign ${chosen.length} people` : "Assign"}>
       <div className="space-y-4">
-        <Field label="Site">
-          <Picker value={siteId} onChange={setSiteId} placeholder="Choose site" options={sites.filter((s) => s.status !== "completed").map((s) => ({ value: s.id, label: s.name }))} />
-        </Field>
-        <Field label="Person" hint={staffId && busy(staffId).length ? `Also on: ${busy(staffId).join(", ")}` : undefined}>
-          <Picker value={staffId} onChange={setStaffId} placeholder="Choose staff" options={staffOptions(staff)} />
-        </Field>
-        <Field label="Role on this site">
-          <div className="flex flex-wrap gap-1.5">
-            {SITE_ROLES.map((r) => (
-              <button key={r.value} type="button" onClick={() => setRole(r.value)} aria-pressed={role === r.value} className={cn("min-h-[40px] rounded-md px-3 text-[13px] font-semibold ring-1 ring-inset", role === r.value ? "bg-primary text-primary-foreground ring-primary" : "bg-card text-muted-foreground ring-border hover:bg-muted")}>
-                {r.label}
-              </button>
-            ))}
-          </div>
-        </Field>
+        {!site ? (
+          <Field label="Site">
+            <Picker value={siteId} onChange={setSiteId} placeholder="Choose site" options={sites.filter((s) => s.status !== "completed").map((s) => ({ value: s.id, label: s.name }))} />
+          </Field>
+        ) : null}
+        <div>
+          <p className="mb-1.5 text-[12.5px] font-semibold">People</p>
+          {people.length === 0 ? (
+            <p className="rounded-lg border border-border px-3 py-4 text-center text-[13px] text-muted-foreground">Add staff first under People, Staff.</p>
+          ) : (
+            <ul className="max-h-[46vh] divide-y divide-border overflow-y-auto rounded-lg border border-border">
+              {people.map((st) => {
+                const already = siteId && onSite(st.id);
+                const on = !!picked[st.id] && !already;
+                const other = elsewhere(st.id);
+                return (
+                  <li key={st.id} className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5", on && "bg-muted/50")}>
+                    <label className="flex min-h-[40px] min-w-0 flex-1 cursor-pointer items-center gap-3">
+                      <input type="checkbox" id={`asg-${st.id}`} checked={on || !!already} disabled={!!already} onChange={() => toggle(st)} className="h-4 w-4 shrink-0" />
+                      <span className="min-w-0">
+                        <span className="block text-[14px] font-medium">{st.name}</span>
+                        <span className="block text-[12px] text-muted-foreground">
+                          {already ? "Already on this site" : [st.role, other.length ? `also on ${other.join(", ")}` : ""].filter(Boolean).join(" · ") || "—"}
+                        </span>
+                      </span>
+                    </label>
+                    {on ? (
+                      <select
+                        id={`asg-role-${st.id}`}
+                        value={picked[st.id]}
+                        onChange={(e) => setPicked((p) => ({ ...p, [st.id]: e.target.value }))}
+                        aria-label={`Role for ${st.name}`}
+                        className="h-10 rounded-md border border-input bg-card px-2 text-[14px]"
+                      >
+                        {SITE_ROLES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                      </select>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {chosen.length ? <p className="mt-2 text-[12.5px] text-muted-foreground">{chosen.length} selected</p> : null}
+        </div>
       </div>
     </FormDialog>
   );
