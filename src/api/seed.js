@@ -111,9 +111,57 @@ export function seedData() {
     })
     .filter(Boolean);
 
-  return {
+  const base = {
     Party: parties, Supplier: suppliers, Product: products, Invoice: invoices, Payment: payments,
     StockMovement: [], EWayBill: [], Staff: staff, Attendance: attendance, Payroll: payroll,
     StaffPayment: staffPayments, ExpenseCategory: categories, Expense: expenses,
   };
+  return { ...base, ...seedSites(base) };
+}
+
+// Sample sites, built from whatever parties and staff exist.
+export function seedSites(data) {
+  let k = 0;
+  const today = todayISO();
+  const shift = (days) => {
+    const d = new Date(`${today}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+  };
+  const r = (row, date = today) => {
+    k += 1;
+    const stamp = `${date}T10:${pad(k % 60)}:00.000Z`;
+    return { id: `site-seed${k}`, created_date: stamp, updated_date: stamp, created_by_id: "local-owner", ...row };
+  };
+  const parties = data.Party || [];
+  const staff = data.Staff || [];
+  const p = (i) => parties[i] || {};
+  const s = (i) => staff[i] || {};
+
+  const sites = [
+    r({ name: "Greenfield Towers, Block B", party_id: p(1).id, party_name: p(1).name || "Greenfield Builders", address: "Rajbagh", city: "Srinagar", site_type: "new_install", stage: "installation", progress: 62, status: "active", start_date: shift(-20), target_date: shift(6), value: 640000, notes: "42 windows, 12 doors across 6 floors." }),
+    r({ name: "Kapoor Residence", party_id: p(2).id, party_name: p(2).name || "Kapoor Residence", address: "Sector 50", city: "Noida", site_type: "replacement", stage: "measurement", progress: 10, status: "active", start_date: shift(-5), target_date: shift(25), value: 185000, notes: "Replace old aluminium sliders." }),
+    r({ name: "Shreeji showroom", party_id: p(0).id, party_name: p(0).name || "Shreeji Interiors", address: "Ring Road", city: "Surat", site_type: "new_install", stage: "fabrication", progress: 40, status: "active", start_date: shift(-12), target_date: shift(-1), value: 260000 }),
+  ];
+  const [a, b, c] = sites;
+  const assign = (site, st, role) => st.id && r({ site_id: site.id, site_name: site.name, staff_id: st.id, staff_name: st.name, role, from_date: site.start_date, active: true });
+  const team = [assign(a, s(0), "supervisor"), assign(a, s(2), "helper"), assign(b, s(1), "fitter"), assign(c, s(0), "supervisor")].filter(Boolean);
+
+  const updates = [
+    r({ site_id: a.id, date: shift(-3), staff_id: s(0).id, staff_name: s(0).name, progress: 55, note: "Floors 1 to 3 frames fixed. Glass for floor 4 not yet delivered.", photos: [] }, shift(-3)),
+    r({ site_id: a.id, date: shift(-1), staff_id: s(0).id, staff_name: s(0).name, progress: 62, note: "Floor 4 frames up. Silicone work pending on floor 2.", photos: [] }, shift(-1)),
+    r({ site_id: b.id, date: shift(-4), staff_id: s(1).id, staff_name: s(1).name, progress: 10, note: "Measurement done for living room and two bedrooms. Kitchen locked, owner away.", photos: [] }, shift(-4)),
+  ];
+  const issues = [
+    r({ site_id: a.id, title: "Glass for floor 4 short by 18 sqft", details: "Supplier sent 5mm instead of 6mm for 3 panes.", priority: "high", blocking: false, status: "open", assigned_staff_id: s(0).id, assigned_staff_name: s(0).name, reported_by: s(0).name, reported_date: shift(-3), photos: [] }, shift(-3)),
+    r({ site_id: c.id, title: "Profile colour mismatch on 2 frames", priority: "critical", blocking: true, status: "open", assigned_staff_id: s(0).id, assigned_staff_name: s(0).name, reported_by: s(0).name, reported_date: shift(-2), photos: [] }, shift(-2)),
+  ];
+  const pending = [
+    r({ site_id: a.id, title: "Silicone sealing, floor 2", type: "work", owner_staff_id: s(2).id, owner_staff_name: s(2).name, due_date: shift(-1), done: false }),
+    r({ site_id: a.id, title: "6mm glass, 3 panes from ClearView", type: "material", owner_staff_id: s(0).id, owner_staff_name: s(0).name, due_date: shift(2), done: false }),
+    r({ site_id: b.id, title: "Kitchen window measurement", type: "measurement", owner_staff_id: s(1).id, owner_staff_name: s(1).name, due_date: shift(1), done: false }),
+    r({ site_id: b.id, title: "Advance payment 30%", type: "payment", due_date: shift(-2), done: false }),
+    r({ site_id: c.id, title: "Client sign-off on frame colour", type: "approval", due_date: shift(0), done: false }),
+  ];
+  return { Site: sites, SiteAssignment: team, SiteUpdate: updates, SiteIssue: issues, SitePending: pending };
 }

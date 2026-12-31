@@ -1,6 +1,6 @@
 // Local stand-in for the Base44 SDK. Same calls (entities.X.filter/get/create/update/delete/bulkCreate),
 // stored in this browser's localStorage. Swap back to createClient from @base44/sdk to use Base44 again.
-import { seedData } from "@/api/seed";
+import { seedData, seedSites } from "@/api/seed";
 
 const KEY = "lecasa-erp-db-v1";
 let db = null;
@@ -16,14 +16,19 @@ function load() {
     db = seedData();
     save();
   }
+  if (!db.Site) {
+    // Older saved data from before the Sites module: add the sample sites once.
+    Object.assign(db, seedSites(db));
+    save();
+  }
   return db;
 }
 
 function save() {
   try {
     localStorage.setItem(KEY, JSON.stringify(db));
-  } catch {
-    /* storage unavailable: keep data in memory for this visit */
+  } catch (err) {
+    if (err?.name === "QuotaExceededError") throw Object.assign(new Error("Storage full"), { code: "quota" });
   }
 }
 

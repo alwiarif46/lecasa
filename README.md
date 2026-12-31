@@ -1,6 +1,14 @@
 # LeCasa ERP
 
-Operations app for a UPVC doors and windows factory: parties, suppliers, GST invoices, stock, e-way bills, expenses, staff, attendance and payroll.
+Operations app for a UPVC doors and windows factory: parties, suppliers, GST invoices, stock, e-way bills, expenses, staff, attendance, payroll and site management.
+
+## Sites
+
+- **Site status** (`#/sites`): every site with a health flag (on track, needs attention, blocked), an attention list of overdue items, open blockers, silent sites and unassigned sites.
+- **Site page**: stage, daily updates with photos, issues (priority, blocking, who fixes it), pending items with owner and due date, team, and one timeline.
+- **Team board** (`#/team`): who works at which site and how many open items each person owns.
+
+Health rules live in `src/lib/sites.js`. A site needs attention when an item is overdue, a high issue is open, the target date has passed, no update came in for 2 days, or no one is assigned.
 
 ## Run
 

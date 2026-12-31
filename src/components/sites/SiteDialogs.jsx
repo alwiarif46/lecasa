@@ -1,0 +1,351 @@
+import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import { Camera, X } from "lucide-react";
+import { base44 } from "@/api/base44Client";
+import FormDialog from "@/components/common/FormDialog";
+import { Field } from "@/components/common/small";
+import Picker from "@/components/common/Picker";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { todayISO } from "@/lib/format";
+import { compressPhoto } from "@/lib/photos";
+import { PENDING_TYPES, PRIORITIES, SITE_ROLES, SITE_STATUS, STAGES } from "@/lib/sites";
+import { cn } from "@/lib/utils";
+
+const fail = (err, what) => toast.error(err?.code === "quota" ? "Storage is full. Remove old photos or move to the shared database." : `Could not save this ${what}`);
+const staffOptions = (staff) => staff.filter((s) => s.status !== "inactive").map((s) => ({ value: s.id, label: s.role ? `${s.name} · ${s.role}` : s.name }));
+const nameOf = (staff, id) => staff.find((s) => s.id === id)?.name || "";
+
+/* ---------- Photos ---------- */
+
+export function PhotoPicker({ photos, onChange, max = 4 }) {
+  const input = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const add = async (files) => {
+    setBusy(true);
+    try {
+      const room = max - photos.length;
+      const next = [];
+      for (const f of [...files].slice(0, room)) next.push(await compressPhoto(f));
+      onChange([...photos, ...next]);
+    } catch {
+      toast.error("Could not read one of the photos");
+    } finally {
+      setBusy(false);
+      if (input.current) input.current.value = "";
+    }
+  };
+  return (
+    <div className="flex flex-wrap gap-2">
+      {photos.map((src, i) => (
+        <div key={i} className="relative h-20 w-20 overflow-hidden rounded-lg border border-border">
+          <img src={src} alt={`Photo ${i + 1}`} className="h-full w-full object-cover" />
+          <button type="button" onClick={() => onChange(photos.filter((_, j) => j !== i))} aria-label="Remove photo" className="absolute right-1 top-1 rounded-full bg-black/60 p-1 text-white">
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      ))}
+      {photos.length < max ? (
+        <button type="button" onClick={() => input.current?.click()} disabled={busy} className="flex h-20 w-20 flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-input text-[11px] text-muted-foreground hover:bg-muted">
+          <Camera className="h-5 w-5" />
+          {busy ? "Adding…" : "Add photo"}
+        </button>
+      ) : null}
+      <input ref={input} type="file" accept="image/*" capture="environment" multiple hidden onChange={(e) => add(e.target.files)} />
+    </div>
+  );
+}
+
+/* ---------- Site ---------- */
+
+const SITE_BLANK = { name: "", party_id: "", address: "", city: "", stage: "survey", status: "active", start_date: "", target_date: "", value: "", contact_name: "", contact_phone: "", hold_reason: "", notes: "" };
+
+export function SiteDialog({ open, onOpenChange, record, parties = [], onSaved }) {
+  const [form, setForm] = useState(SITE_BLANK);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (open) setForm(record ? { ...SITE_BLANK, ...record } : { ...SITE_BLANK, start_date: todayISO() });
+  }, [open, record]);
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const setVal = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!form.name.trim()) return toast.error("Site name is required");
+    const party = parties.find((p) => p.id === form.party_id);
+    setSaving(true);
+    try {
+      const payload = { ...form, name: form.name.trim(), party_name: party?.name || form.party_name || "", value: Number(form.value) || 0 };
+      const saved = record?.id ? await base44.entities.Site.update(record.id, payload) : await base44.entities.Site.create(payload);
+      toast.success(record?.id ? "Site updated" : "Site added");
+      onOpenChange(false);
+      onSaved?.(saved);
+    } catch (err) {
+      fail(err, "site");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <FormDialog open={open} onOpenChange={onOpenChange} onSubmit={submit} submitting={saving} title={record?.id ? "Edit site" : "Add site"} description="A job location where your team installs or services doors and windows." wide>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Field label="Site name" className="sm:col-span-2"><Input id="site-name" value={form.name} onChange={set("name")} placeholder="Greenfield Towers, Block B" /></Field>
+        <Field label="Client (party)"><Picker value={form.party_id} onChange={setVal("party_id")} placeholder="Choose a party" options={parties.map((p) => ({ value: p.id, label: p.name }))} /></Field>
+        <Field label="Site value (₹)"><Input id="site-value" type="number" min="0" value={form.value} onChange={set("value")} /></Field>
+        <Field label="Address"><Input id="site-address" value={form.address} onChange={set("address")} /></Field>
+        <Field label="City"><Input id="site-city" value={form.city} onChange={set("city")} /></Field>
+        <Field label="Contact at site"><Input id="site-contact" value={form.contact_name} onChange={set("contact_name")} /></Field>
+        <Field label="Contact phone"><Input id="site-phone" value={form.contact_phone} onChange={set("contact_phone")} /></Field>
+        <Field label="Stage"><Picker value={form.stage} onChange={setVal("stage")} options={STAGES} /></Field>
+        <Field label="Status"><Picker value={form.status} onChange={setVal("status")} options={SITE_STATUS} /></Field>
+        {form.status === "on_hold" ? <Field label="Why on hold" className="sm:col-span-2"><Input id="site-hold" value={form.hold_reason} onChange={set("hold_reason")} placeholder="Client travelling till 15th" /></Field> : null}
+        <Field label="Start date"><Input id="site-start" type="date" value={form.start_date} onChange={set("start_date")} /></Field>
+        <Field label="Target finish date"><Input id="site-target" type="date" value={form.target_date} onChange={set("target_date")} /></Field>
+        <Field label="Notes" className="sm:col-span-2"><Textarea id="site-notes" value={form.notes} onChange={set("notes")} rows={2} placeholder="Scope, floors, special instructions" /></Field>
+      </div>
+    </FormDialog>
+  );
+}
+
+/* ---------- Daily update ---------- */
+
+export function UpdateDialog({ open, onOpenChange, site, staff = [], onSaved }) {
+  const blank = () => ({ date: todayISO(), staff_id: "", progress: site?.progress ?? "", stage: site?.stage || "", note: "", photos: [] });
+  const [form, setForm] = useState(blank);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (open) setForm(blank());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, site?.id]);
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const setVal = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!form.note.trim()) return toast.error("Write what happened today");
+    if (!form.staff_id) return toast.error("Pick who is reporting");
+    setSaving(true);
+    try {
+      const progress = Math.min(100, Math.max(0, Number(form.progress) || 0));
+      await base44.entities.SiteUpdate.create({
+        site_id: site.id, date: form.date, staff_id: form.staff_id, staff_name: nameOf(staff, form.staff_id), progress, note: form.note.trim(), photos: form.photos,
+        stage_from: site.stage !== form.stage ? site.stage : undefined, stage_to: site.stage !== form.stage ? form.stage : undefined,
+      });
+      await base44.entities.Site.update(site.id, { progress, stage: form.stage || site.stage, last_update: form.date });
+      toast.success("Update posted");
+      onOpenChange(false);
+      onSaved?.();
+    } catch (err) {
+      fail(err, "update");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <FormDialog open={open} onOpenChange={onOpenChange} onSubmit={submit} submitting={saving} title="Daily site update" description={site?.name} submitLabel="Post update">
+      <div className="grid grid-cols-2 gap-4">
+        <Field label="Reported by"><Picker value={form.staff_id} onChange={setVal("staff_id")} placeholder="Choose" options={staffOptions(staff)} /></Field>
+        <Field label="Date"><Input id="upd-date" type="date" value={form.date} onChange={set("date")} /></Field>
+        <Field label="Work done so far (%)"><Input id="upd-progress" type="number" min="0" max="100" value={form.progress} onChange={set("progress")} /></Field>
+        <Field label="Stage now"><Picker value={form.stage} onChange={setVal("stage")} options={STAGES} /></Field>
+        <Field label="What happened today" className="col-span-2"><Textarea id="upd-note" value={form.note} onChange={set("note")} rows={4} placeholder="Work done, what is left, anything you need" /></Field>
+        <Field label="Photos" className="col-span-2"><PhotoPicker photos={form.photos} onChange={setVal("photos")} /></Field>
+      </div>
+    </FormDialog>
+  );
+}
+
+/* ---------- Issue ---------- */
+
+export function IssueDialog({ open, onOpenChange, site, sites = [], record, staff = [], onSaved }) {
+  const blank = () => ({ site_id: site?.id || "", title: "", details: "", priority: "medium", blocking: false, assigned_staff_id: "", reported_by_id: "", due_date: "", photos: [] });
+  const [form, setForm] = useState(blank);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (open) setForm(record ? { ...blank(), ...record } : blank());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, record, site?.id]);
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const setVal = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!form.site_id) return toast.error("Pick the site");
+    if (!form.title.trim()) return toast.error("Describe the issue in a few words");
+    setSaving(true);
+    try {
+      const payload = {
+        ...form,
+        title: form.title.trim(),
+        site_name: sites.find((s) => s.id === form.site_id)?.name || site?.name || "",
+        assigned_staff_name: nameOf(staff, form.assigned_staff_id),
+        reported_by: nameOf(staff, form.reported_by_id) || record?.reported_by || "",
+      };
+      if (record?.id) await base44.entities.SiteIssue.update(record.id, payload);
+      else await base44.entities.SiteIssue.create({ ...payload, status: "open", reported_date: todayISO() });
+      toast.success(record?.id ? "Issue updated" : "Issue reported");
+      onOpenChange(false);
+      onSaved?.();
+    } catch (err) {
+      fail(err, "issue");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <FormDialog open={open} onOpenChange={onOpenChange} onSubmit={submit} submitting={saving} title={record?.id ? "Edit issue" : "Report an issue"} description="Anything stopping or slowing the work at site." submitLabel={record?.id ? "Save" : "Report issue"}>
+      <div className="grid grid-cols-2 gap-4">
+        {!site ? <Field label="Site" className="col-span-2"><Picker value={form.site_id} onChange={setVal("site_id")} placeholder="Choose site" options={sites.map((s) => ({ value: s.id, label: s.name }))} /></Field> : null}
+        <Field label="Issue" className="col-span-2"><Input id="iss-title" value={form.title} onChange={set("title")} placeholder="Glass short by 3 panes" /></Field>
+        <Field label="Details" className="col-span-2"><Textarea id="iss-details" value={form.details} onChange={set("details")} rows={3} /></Field>
+        <Field label="Priority"><Picker value={form.priority} onChange={setVal("priority")} options={PRIORITIES} /></Field>
+        <Field label="Fix by"><Input id="iss-due" type="date" value={form.due_date} onChange={set("due_date")} /></Field>
+        <Field label="Who will fix it"><Picker value={form.assigned_staff_id} onChange={setVal("assigned_staff_id")} placeholder="Assign" options={staffOptions(staff)} /></Field>
+        <Field label="Reported by"><Picker value={form.reported_by_id} onChange={setVal("reported_by_id")} placeholder="Choose" options={staffOptions(staff)} /></Field>
+        <label className="col-span-2 flex min-h-[44px] items-center gap-3 rounded-lg border border-border px-3 text-[13px]">
+          <input id="iss-blocking" type="checkbox" checked={!!form.blocking} onChange={(e) => setForm((f) => ({ ...f, blocking: e.target.checked }))} className="h-4 w-4" />
+          Work at site is stopped until this is fixed
+        </label>
+        <Field label="Photos" className="col-span-2"><PhotoPicker photos={form.photos || []} onChange={setVal("photos")} /></Field>
+      </div>
+    </FormDialog>
+  );
+}
+
+export function ResolveDialog({ open, onOpenChange, issue, staff = [], onSaved }) {
+  const [note, setNote] = useState("");
+  const [by, setBy] = useState("");
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (open) {
+      setNote("");
+      setBy(issue?.assigned_staff_id || "");
+    }
+  }, [open, issue]);
+  const submit = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await base44.entities.SiteIssue.update(issue.id, { status: "resolved", resolution: note.trim(), resolved_date: todayISO(), resolved_by: nameOf(staff, by) });
+      toast.success("Issue closed");
+      onOpenChange(false);
+      onSaved?.();
+    } catch (err) {
+      fail(err, "issue");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <FormDialog open={open} onOpenChange={onOpenChange} onSubmit={submit} submitting={saving} title="Close issue" description={issue?.title} submitLabel="Mark resolved">
+      <Field label="Fixed by"><Picker value={by} onChange={setBy} placeholder="Choose" options={staffOptions(staff)} /></Field>
+      <Field label="How it was fixed"><Textarea id="res-note" value={note} onChange={(e) => setNote(e.target.value)} rows={3} /></Field>
+    </FormDialog>
+  );
+}
+
+/* ---------- Pending item ---------- */
+
+export function PendingDialog({ open, onOpenChange, site, record, staff = [], onSaved }) {
+  const blank = () => ({ title: "", type: "work", owner_staff_id: "", due_date: "", notes: "" });
+  const [form, setForm] = useState(blank);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (open) setForm(record ? { ...blank(), ...record } : blank());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, record]);
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const setVal = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!form.title.trim()) return toast.error("Write what is pending");
+    setSaving(true);
+    try {
+      const payload = { ...form, title: form.title.trim(), site_id: site.id, site_name: site.name, owner_staff_name: nameOf(staff, form.owner_staff_id) };
+      if (record?.id) await base44.entities.SitePending.update(record.id, payload);
+      else await base44.entities.SitePending.create({ ...payload, done: false });
+      toast.success(record?.id ? "Item updated" : "Pending item added");
+      onOpenChange(false);
+      onSaved?.();
+    } catch (err) {
+      fail(err, "item");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <FormDialog open={open} onOpenChange={onOpenChange} onSubmit={submit} submitting={saving} title={record?.id ? "Edit pending item" : "Add pending item"} description={site?.name}>
+      <div className="grid grid-cols-2 gap-4">
+        <Field label="What is pending" className="col-span-2"><Input id="pen-title" value={form.title} onChange={set("title")} placeholder="Silicone sealing, floor 2" /></Field>
+        <Field label="Type"><Picker value={form.type} onChange={setVal("type")} options={PENDING_TYPES} /></Field>
+        <Field label="Due date"><Input id="pen-due" type="date" value={form.due_date} onChange={set("due_date")} /></Field>
+        <Field label="Responsible" className="col-span-2"><Picker value={form.owner_staff_id} onChange={setVal("owner_staff_id")} placeholder="Who must close this" options={staffOptions(staff)} /></Field>
+        <Field label="Notes" className="col-span-2"><Textarea id="pen-notes" value={form.notes} onChange={set("notes")} rows={2} /></Field>
+      </div>
+    </FormDialog>
+  );
+}
+
+/* ---------- Team assignment ---------- */
+
+export function AssignDialog({ open, onOpenChange, site, sites = [], staffMember, staff = [], current = [], onSaved }) {
+  // Either assign people to one site, or one person to a site.
+  const [siteId, setSiteId] = useState("");
+  const [staffId, setStaffId] = useState("");
+  const [role, setRole] = useState("fitter");
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (open) {
+      setSiteId(site?.id || "");
+      setStaffId(staffMember?.id || "");
+      setRole("fitter");
+    }
+  }, [open, site, staffMember]);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!siteId || !staffId) return toast.error("Pick both the site and the person");
+    if (current.some((a) => a.active && a.site_id === siteId && a.staff_id === staffId)) return toast.error("Already on this site");
+    setSaving(true);
+    try {
+      const st = staff.find((s) => s.id === staffId);
+      const sname = sites.find((s) => s.id === siteId)?.name || site?.name || "";
+      await base44.entities.SiteAssignment.create({ site_id: siteId, site_name: sname, staff_id: staffId, staff_name: st?.name || "", role, from_date: todayISO(), active: true });
+      toast.success(`${st?.name || "Staff"} assigned to ${sname}`);
+      onOpenChange(false);
+      onSaved?.();
+    } catch (err) {
+      fail(err, "assignment");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const busy = (id) => current.filter((a) => a.active && a.staff_id === id).map((a) => a.site_name);
+  return (
+    <FormDialog open={open} onOpenChange={onOpenChange} onSubmit={submit} submitting={saving} title="Assign to site" description="People on a site see it in their list and are expected to report from it." submitLabel="Assign">
+      <div className="space-y-4">
+        <Field label="Site">
+          <Picker value={siteId} onChange={setSiteId} placeholder="Choose site" options={sites.filter((s) => s.status !== "completed").map((s) => ({ value: s.id, label: s.name }))} />
+        </Field>
+        <Field label="Person" hint={staffId && busy(staffId).length ? `Also on: ${busy(staffId).join(", ")}` : undefined}>
+          <Picker value={staffId} onChange={setStaffId} placeholder="Choose staff" options={staffOptions(staff)} />
+        </Field>
+        <Field label="Role on this site">
+          <div className="flex flex-wrap gap-1.5">
+            {SITE_ROLES.map((r) => (
+              <button key={r.value} type="button" onClick={() => setRole(r.value)} aria-pressed={role === r.value} className={cn("min-h-[40px] rounded-md px-3 text-[13px] font-semibold ring-1 ring-inset", role === r.value ? "bg-primary text-primary-foreground ring-primary" : "bg-card text-muted-foreground ring-border hover:bg-muted")}>
+                {r.label}
+              </button>
+            ))}
+          </div>
+        </Field>
+      </div>
+    </FormDialog>
+  );
+}

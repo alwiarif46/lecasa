@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import {
-  LayoutDashboard, Users, Truck, FileText, Boxes, HardHat, CalendarCheck, Wallet, Receipt, Route as RouteIcon, Menu, RotateCcw,
+  LayoutDashboard, Users, Truck, FileText, Boxes, HardHat, CalendarCheck, Wallet, Receipt, Route as RouteIcon, Menu, RotateCcw, MapPin, UsersRound,
 } from "lucide-react";
 import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
@@ -19,6 +19,13 @@ const GROUPS = [
       { label: "Invoices", to: "/invoices", icon: FileText },
       { label: "Stock", to: "/stock", icon: Boxes },
       { label: "E-Way Bills", to: "/eway-bills", icon: RouteIcon },
+    ],
+  },
+  {
+    title: "Sites",
+    items: [
+      { label: "Site status", to: "/sites", icon: MapPin },
+      { label: "Team board", to: "/team", icon: UsersRound },
     ],
   },
   { title: "Costs", items: [{ label: "Expenses", to: "/expenses", icon: Receipt }] },
