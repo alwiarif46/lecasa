@@ -7,6 +7,7 @@ import { PAY_BASIS, jobProgress, ledger, logAmount, rateText } from "../src/lib/
 import { dayStatus, distanceM, parseLocation, DEFAULT_RADIUS, DEFAULT_START } from "../src/lib/geo.js";
 import { ROLES, hashPin, normalizePhone, validPin } from "../src/lib/auth.js";
 import { currentMonth, todayISO } from "../src/lib/format.js";
+import { ORDER_STATUS, RECEIVED_VIA, SEND_VIA, OPEN_ORDER, nextOrderNumber, sendState } from "../src/lib/orders.js";
 
 const ALL = { limit: 10000 };
 const n = (v) => Number(v) || 0;
@@ -80,6 +81,9 @@ export async function overview() {
     needs_attention: attention.slice(0, 15),
     field_today: field.counts,
     contractor_due_total: bal.reduce((s, b) => s + Math.max(0, b.due), 0),
+    invoices_not_sent: inv.filter((i) => sendState(i).key === "unsent").map((i) => ({ number: i.invoice_number, party: i.party_name, date: i.invoice_date, total: n(i.total) })),
+    orders_open: (await E.Order.filter({}, ALL)).filter(OPEN_ORDER).length,
+    orders_delivered_not_invoiced: (await E.Order.filter({ status: "delivered" }, ALL)).map((o) => ({ order: o.order_number, party: o.party_name, ordered_by: o.ordered_by_name, value: n(o.estimated_value) })),
   };
 }
 
@@ -135,12 +139,17 @@ export async function adjustStock({ product, type, quantity, reference = "", par
 
 /* ---------- Invoices ---------- */
 
-const invSummary = (i) => ({ id: i.id, number: i.invoice_number, date: i.invoice_date, due_date: i.due_date, party: i.party_name, total: n(i.total), paid: n(i.paid_amount), balance: i.status === "cancelled" ? 0 : n(i.total) - n(i.paid_amount), status: i.status });
+const invSummary = (i) => ({ id: i.id, number: i.invoice_number, date: i.invoice_date, due_date: i.due_date, party: i.party_name, ordered_by: i.ordered_by || undefined, order: i.order_number || undefined, total: n(i.total), paid: n(i.paid_amount), balance: i.status === "cancelled" ? 0 : n(i.total) - n(i.paid_amount), status: i.status, sent: sendState(i).label });
 
 export async function createInvoice(input) {
-  const { party, invoice_date, due_date, items = [], discount = 0, tax_mode, place_of_supply, notes = "", invoice_number, affect_stock = true, paid_amount = 0, payment_mode = "bank", payment_reference = "" } = input;
+  const { invoice_date, due_date, items = [], discount = 0, tax_mode, place_of_supply, notes = "", invoice_number, affect_stock = true, paid_amount = 0, payment_mode = "bank", payment_reference = "" } = input;
+  let { party } = input;
   const date = dateOk(invoice_date, "invoice_date");
+  const order = input.order ? await resolve("Order", input.order, { field: "order_number", label: "order" }) : null;
+  if (order?.invoice_id) fail(`Order ${order.order_number} already has invoice ${order.invoice_number}`);
+  if (order && !party) party = order.party_id;
   const p = party ? await resolve("Party", party, { label: "party" }) : null;
+  if (order && p && order.party_id && order.party_id !== p.id) fail(`Order ${order.order_number} belongs to ${order.party_name}`);
   if (!items.length) fail("Add at least one item");
   const products = await E.Product.filter({}, ALL);
   const lines = [];
@@ -177,7 +186,10 @@ export async function createInvoice(input) {
     items: lines.map((l) => ({ ...l, amount: lineAmount(l) })),
     subtotal: t.subtotal, discount: n(discount), taxable_value: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: t.igst, total: t.total,
     paid_amount: paid, status: paid >= t.total - 0.5 ? "paid" : paid > 0 ? "partial" : "unpaid", notes,
+    ...(order ? { order_id: order.id, order_number: order.order_number, ordered_by: order.ordered_by_name || "", ordered_by_phone: order.ordered_by_phone || "", received_via: order.received_via || "" } : {}),
+    ...(input.sent_via ? { sent_at: `${date}T12:00:00.000Z`, sent_via: input.sent_via, last_sent_at: `${date}T12:00:00.000Z`, sends: [{ at: `${date}T12:00:00.000Z`, via: input.sent_via, to: "" }] } : {}),
   });
+  if (order) await E.Order.update(order.id, { status: "invoiced", invoice_id: inv.id, invoice_number: number });
   if (paid > 0) await E.Payment.create({ invoice_id: inv.id, invoice_number: number, party_name: inv.party_name, amount: paid, date, mode: payment_mode, reference: payment_reference });
   const stock = [];
   if (affect_stock) {
@@ -237,13 +249,15 @@ export async function recordPayment({ invoice, amount, date, mode = "bank", refe
   return invSummary(upd);
 }
 
-export async function listInvoices({ status, party, from, to, limit = 50 } = {}) {
+export async function listInvoices({ status, party, from, to, limit = 50, sent } = {}) {
   const q = {};
   if (status && status !== "due") q.status = status;
   if (from || to) q.invoice_date = clean({ $gte: from, $lte: to });
   if (party) q.party_id = (await resolve("Party", party, { label: "party" })).id;
   let rows = await E.Invoice.filter(q, { sort: "-invoice_date", limit: 10000 });
   if (status === "due") rows = rows.filter((i) => i.status === "unpaid" || i.status === "partial");
+  if (sent === false) rows = rows.filter((i) => sendState(i).key === "unsent");
+  if (sent === true) rows = rows.filter((i) => sendState(i).key === "sent");
   const list = rows.map(invSummary);
   return { count: list.length, total: list.reduce((s, i) => s + (i.status === "cancelled" ? 0 : i.total), 0), balance: list.reduce((s, i) => s + i.balance, 0), invoices: list.slice(0, limit) };
 }
@@ -926,4 +940,68 @@ export async function teamBoard() {
 
 export async function consentList() {
   return (await E.TrackingConsent.filter({}, { ...ALL, sort: "-at" })).map((c) => ({ person: c.person_name, type: c.person_type, agreed_at: c.at }));
+}
+
+
+/* ---------- Orders and sending invoices ---------- */
+
+export async function saveOrder(input) {
+  const { id, party, taken_by, site, ...f } = input;
+  const existing = id ? await resolve("Order", id, { field: "order_number", label: "order" }) : null;
+  const data = clean({
+    ordered_by_name: f.ordered_by_name?.trim(), ordered_by_phone: f.ordered_by_phone, description: f.description?.trim(), notes: f.notes,
+    received_via: oneOf(RECEIVED_VIA, f.received_via, "received_via"), status: oneOf(ORDER_STATUS.filter((x) => x.value !== "invoiced"), f.status, "status"),
+    order_date: f.order_date ? dateOk(f.order_date, "order_date") : undefined, needed_by: f.needed_by ? dateOk(f.needed_by, "needed_by") : undefined,
+    estimated_value: f.estimated_value != null ? n(f.estimated_value) : undefined,
+  });
+  if (data.status === "delivered") data.delivered_date = todayISO();
+  if (party) {
+    const p = await resolve("Party", party, { label: "party" });
+    Object.assign(data, { party_id: p.id, party_name: p.name });
+    if (!existing && !data.ordered_by_name && p.contact_person) data.ordered_by_name = p.contact_person;
+    if (!existing && !data.ordered_by_phone && p.phone) data.ordered_by_phone = p.phone;
+  }
+  if (taken_by) {
+    const st = await person(taken_by);
+    Object.assign(data, { received_by_staff_id: st.id, received_by_name: st.name });
+  }
+  if (site) {
+    const s2 = await findSite(site);
+    Object.assign(data, { site_id: s2.id, site_name: s2.name });
+  }
+  if (existing) {
+    if (existing.status === "invoiced" && data.status) fail("This order is already invoiced");
+    return E.Order.update(existing.id, data);
+  }
+  if (!data.party_id) fail("Say which client the order is from");
+  if (!data.ordered_by_name) fail("Say who gave the order");
+  if (!data.description) fail("Say what was ordered");
+  const all = await E.Order.filter({}, ALL);
+  const d = data.order_date || todayISO();
+  return E.Order.create({ status: "new", received_via: "call", ...data, order_date: d, order_number: nextOrderNumber(all.map((o) => o.order_number), d) });
+}
+
+export async function listOrders({ status, party, view } = {}) {
+  const q = {};
+  if (status) q.status = status;
+  if (party) q.party_id = (await resolve("Party", party, { label: "party" })).id;
+  let rows = await E.Order.filter(q, { ...ALL, sort: "-order_date" });
+  const inv = Object.fromEntries((await E.Invoice.filter({}, ALL)).map((i) => [i.id, i]));
+  if (view === "open") rows = rows.filter(OPEN_ORDER);
+  if (view === "to_invoice") rows = rows.filter((o) => o.status === "delivered");
+  if (view === "invoice_not_sent") rows = rows.filter((o) => o.invoice_id && inv[o.invoice_id] && sendState(inv[o.invoice_id]).key === "unsent");
+  return rows.map((o) => ({
+    id: o.id, order: o.order_number, date: o.order_date, party: o.party_name, ordered_by: o.ordered_by_name, phone: o.ordered_by_phone, came_in_by: o.received_via, taken_by: o.received_by_name || null,
+    what: o.description, value: n(o.estimated_value), needed_by: o.needed_by || null, site: o.site_name || null, status: o.status,
+    invoice: o.invoice_id ? { number: o.invoice_number, sent: inv[o.invoice_id] ? sendState(inv[o.invoice_id]).label : "unknown" } : null,
+  }));
+}
+
+export async function markInvoiceSent({ invoice, via = "whatsapp", to = "", date, undo = false }) {
+  const inv = await findInvoice(invoice);
+  if (undo) return invSummary(await E.Invoice.update(inv.id, { sent_at: "", sent_via: "", last_sent_at: "", sends: [] }));
+  if (!SEND_VIA.some((x) => x.value === via)) fail(`via must be one of ${SEND_VIA.map((x) => x.value).join(", ")}`);
+  const at = date ? `${dateOk(date)}T12:00:00.000Z` : new Date().toISOString();
+  const sends = [...(inv.sends || []), { at, via, to }];
+  return invSummary(await E.Invoice.update(inv.id, { sent_at: inv.sent_at || at, sent_via: inv.sent_via || via, last_sent_at: at, sends }));
 }

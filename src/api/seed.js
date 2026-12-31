@@ -119,7 +119,8 @@ export function seedData() {
   const withSites = { ...base, ...seedSites(base) };
   const withCons = { ...withSites, ...seedContractors(withSites) };
   const withChk = { ...withCons, ...seedCheckins(withCons) };
-  return { ...withChk, ...seedUsers(withChk) };
+  const withUsers = { ...withChk, ...seedUsers(withChk) };
+  return { ...withUsers, ...seedOrders(withUsers) };
 }
 
 // Sample sites, built from whatever parties and staff exist.
@@ -265,4 +266,37 @@ export function seedUsers(data) {
   if (sanjay) rows.push(u({ name: sanjay.name, phone: "9000000003", role: "staff", staff_id: sanjay.id }));
   if (rafiq) rows.push(u({ name: rafiq.name, phone: "9000000004", role: "contractor", contractor_id: rafiq.id }));
   return { AppUser: rows };
+}
+
+// Sample orders: who gave them, and invoices already sent or not.
+export function seedOrders(data) {
+  const now = new Date().toISOString();
+  const today = todayISO();
+  const parties = data.Party || [];
+  const inv = data.Invoice || [];
+  const staff = data.Staff || [];
+  const by = (n) => parties.find((p) => p.name === n);
+  let k = 0;
+  const o = (f) => {
+    k += 1;
+    return { id: `ord-seed${k}`, created_date: now, updated_date: now, created_by_id: "local-owner", order_number: `ORD-${today.slice(0, 4)}-${String(k).padStart(4, "0")}`, ...f };
+  };
+  const g = by("Greenfield Builders");
+  const kp = by("Kapoor Residence");
+  const sh = by("Shreeji Interiors");
+  const rows = [];
+  const add = (p, f) => p && rows.push(o({ party_id: p.id, party_name: p.name, ...f }));
+  const invFor = (pid) => inv.filter((i) => i.party_id === pid);
+  const gi = g ? invFor(g.id) : [];
+  add(g, { ordered_by_name: "Asif Lone", ordered_by_phone: "94190 55502", received_via: "visit", received_by_staff_id: staff[0]?.id || "", received_by_name: staff[0]?.name || "", order_date: gi[0]?.invoice_date || today, description: "Casement doors and 40 sqft toughened glass for Block A", estimated_value: 70000, status: "invoiced", invoice_id: gi[0]?.id || "", invoice_number: gi[0]?.invoice_number || "" });
+  add(g, { ordered_by_name: "Asif Lone", ordered_by_phone: "94190 55502", received_via: "whatsapp", order_date: today, needed_by: "", description: "24 sliding windows 4x5 ft for Block B, white profile", estimated_value: 260000, status: "in_production" });
+  add(kp, { ordered_by_name: "Ritu Kapoor", ordered_by_phone: "98110 55503", received_via: "call", order_date: today, description: "2 sliding windows for the living room, replacement", estimated_value: 24000, status: "delivered", delivered_date: today });
+  add(sh, { ordered_by_name: "Mehul Shah", ordered_by_phone: "98250 55501", received_via: "reference", order_date: today, description: "Showroom front: 3 fixed glass panels and 1 door", estimated_value: 95000, status: "new" });
+  // Link invoices to their orders and mark the first two as sent.
+  const invoices = inv.map((i, idx) => {
+    const ord = rows.find((r) => r.invoice_id === i.id);
+    const sent = idx < 2 ? { sent_at: `${i.invoice_date}T12:00:00.000Z`, sent_via: idx === 0 ? "whatsapp" : "email", last_sent_at: `${i.invoice_date}T12:00:00.000Z`, sends: [{ at: `${i.invoice_date}T12:00:00.000Z`, via: idx === 0 ? "whatsapp" : "email", to: "" }] } : {};
+    return { ...i, ...sent, ...(ord ? { order_id: ord.id, order_number: ord.order_number, ordered_by: ord.ordered_by_name, ordered_by_phone: ord.ordered_by_phone, received_via: ord.received_via } : {}) };
+  });
+  return { Order: rows, Invoice: invoices };
 }

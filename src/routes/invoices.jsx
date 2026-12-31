@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
-import { Plus, FileText, ChevronRight, ArrowLeft, Printer, IndianRupee, Trash2, Ban } from "lucide-react";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Plus, FileText, ChevronRight, ArrowLeft, Printer, IndianRupee, Trash2, Ban, MessageCircle, Mail, Check } from "lucide-react";
 import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
 import { page } from "@/routes/root";
@@ -18,6 +18,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { formatDate, inr, todayISO } from "@/lib/format";
 import { computeTotals, lineAmount, nextInvoiceNumber } from "@/lib/invoice";
+import { SEND_VIA, sendState, sendViaLabel, waText } from "@/lib/orders";
+import { cn } from "@/lib/utils";
 
 export const InvoicesRoute = page("/invoices", InvoicesPage);
 export const NewInvoiceRoute = page("/invoices/new", NewInvoicePage);
@@ -41,12 +43,16 @@ function groupByProduct(rows) {
 
 function InvoicesPage() {
   const { items, loading } = useCollection("Invoice", { limit: 1000, sort: "-invoice_date" });
+  const urlSearch = useRouterState({ select: (s) => s.location.search });
   const [search, setSearch] = useState("");
+  const [view, setView] = useState(urlSearch?.sent === "no" ? "unsent" : "all");
+  const unsent = items.filter((i) => sendState(i).key === "unsent");
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter((i) => [i.invoice_number, i.party_name, i.status].filter(Boolean).join(" ").toLowerCase().includes(q));
-  }, [items, search]);
+    return items
+      .filter((i) => (view === "unsent" ? sendState(i).key === "unsent" : view === "due" ? ["unpaid", "partial"].includes(i.status) : true))
+      .filter((i) => !q || [i.invoice_number, i.party_name, i.status, i.ordered_by].filter(Boolean).join(" ").toLowerCase().includes(q));
+  }, [items, search, view]);
 
   const live = items.filter((i) => i.status !== "cancelled");
   const billed = live.reduce((s, i) => s + (Number(i.total) || 0), 0);
@@ -69,6 +75,11 @@ function InvoicesPage() {
         <div><p className="eyebrow">Outstanding</p><p className={`num font-display text-3xl ${outstanding ? "text-clay" : ""}`}>{inr(outstanding)}</p></div>
         <div className="w-full sm:ml-auto sm:w-auto"><SearchField value={search} onChange={setSearch} placeholder="Search invoices" /></div>
       </div>
+      <div className="mb-4 flex flex-wrap gap-1.5">
+        {[["all", `All ${items.length}`], ["unsent", `Not sent to client ${unsent.length}`], ["due", "Unpaid"]].map(([k, l]) => (
+          <button key={k} type="button" onClick={() => setView(k)} aria-pressed={view === k} className={cn("min-h-[36px] rounded-full px-3 text-[12px]", view === k ? "bg-ink font-semibold text-paper" : "bg-muted hover:bg-muted/70", k === "unsent" && unsent.length && view !== k && "text-clay")}>{l}</button>
+        ))}
+      </div>
       <TableCard>
         {loading ? (
           <p className="px-5 py-10 text-center text-xs text-muted-foreground">Loading invoices…</p>
@@ -80,7 +91,7 @@ function InvoicesPage() {
             action={!items.length ? <Button asChild><Link to="/invoices/new">New invoice</Link></Button> : null}
           />
         ) : (
-          <table className="w-full min-w-[680px] text-left">
+          <table className="w-full min-w-[820px] text-left">
             <thead>
               <tr className="border-y border-border bg-muted/40 text-[11px] text-muted-foreground">
                 <th className="px-5 py-2.5 font-semibold">Invoice</th>
@@ -89,6 +100,7 @@ function InvoicesPage() {
                 <th className="px-5 py-2.5 text-right font-semibold">Total</th>
                 <th className="px-5 py-2.5 text-right font-semibold">Balance</th>
                 <th className="px-5 py-2.5 font-semibold">Status</th>
+                <th className="px-5 py-2.5 font-semibold">Sent to client</th>
                 <th className="px-5 py-2.5" />
               </tr>
             </thead>
@@ -100,11 +112,12 @@ function InvoicesPage() {
                     <td className="px-5 py-3">
                       <Link to="/invoices/$invoiceId" params={{ invoiceId: inv.id }} className="num text-[13px] font-semibold hover:underline">{inv.invoice_number || "—"}</Link>
                     </td>
-                    <td className="px-5 py-3 text-[13px] text-muted-foreground">{inv.party_name}</td>
+                    <td className="px-5 py-3 text-[13px] text-muted-foreground">{inv.party_name}{inv.ordered_by ? <span className="block text-[12px]">ordered by {inv.ordered_by}</span> : null}</td>
                     <td className="num px-5 py-3 text-[13px] text-muted-foreground">{formatDate(inv.invoice_date)}</td>
                     <td className="num px-5 py-3 text-right text-[13px] font-semibold">{inr(inv.total)}</td>
                     <td className="num px-5 py-3 text-right text-[13px] text-muted-foreground">{balance ? inr(balance) : "—"}</td>
                     <td className="px-5 py-3"><StatusPill label={inv.status || "unpaid"} /></td>
+                    <td className="px-5 py-3">{(() => { const st = sendState(inv); return st.key === "na" ? "—" : <StatusPill label={st.label} tone={st.tone} />; })()}</td>
                     <td className="px-3 py-1.5 text-right">
                       <Link to="/invoices/$invoiceId" params={{ invoiceId: inv.id }} className="inline-flex rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Open invoice">
                         <ChevronRight className="h-4 w-4" />
@@ -138,6 +151,19 @@ function NewInvoicePage() {
   const [taxMode, setTaxMode] = useState("intra");
   const [discount, setDiscount] = useState("");
   const [notes, setNotes] = useState("");
+  const orderId = useRouterState({ select: (s) => s.location.search?.order });
+  const [order, setOrder] = useState(null);
+  useEffect(() => {
+    if (!orderId) return;
+    base44.entities.Order.get(orderId)
+      .then((o) => {
+        setOrder(o);
+        setPartyId(o.party_id || "");
+        setNotes((n) => n || `Against order ${o.order_number}${o.ordered_by_name ? `, given by ${o.ordered_by_name}` : ""}.`);
+        setItems((rows) => (rows.length === 1 && !rows[0].description ? [{ ...rows[0], description: o.description.slice(0, 120), qty: 1, unit: "pcs", rate: o.estimated_value || "" }] : rows));
+      })
+      .catch(() => toast.error("That order was not found"));
+  }, [orderId]);
   const [items, setItems] = useState([blankItem()]);
   const [saving, setSaving] = useState(false);
 
@@ -190,7 +216,9 @@ function NewInvoicePage() {
         paid_amount: 0,
         status: "unpaid",
         notes,
+        ...(order ? { order_id: order.id, order_number: order.order_number, ordered_by: order.ordered_by_name || "", ordered_by_phone: order.ordered_by_phone || "", received_via: order.received_via || "" } : {}),
       });
+      if (order) await base44.entities.Order.update(order.id, { status: "invoiced", invoice_id: created.id, invoice_number: created.invoice_number }).catch(() => {});
     } catch {
       toast.error("Could not create this invoice");
       setSaving(false);
@@ -220,7 +248,7 @@ function NewInvoicePage() {
       <PageHeader
         eyebrow="Billing"
         title="New invoice"
-        description="Pick a party, add the doors and windows supplied, and the tax is worked out for you."
+        description={order ? `For order ${order.order_number} from ${order.party_name}, given by ${order.ordered_by_name || "—"}.` : "Pick a party, add the doors and windows supplied, and the tax is worked out for you."}
         actions={<Button variant="outline" className="gap-1.5" onClick={() => navigate({ to: "/invoices" })}><ArrowLeft className="h-4 w-4" /> Back</Button>}
       />
       <form onSubmit={submit} className="space-y-6">
@@ -347,9 +375,16 @@ function InvoiceDetailPage() {
 
   const { items: payments, reload: reloadPayments } = useCollection("Payment", { query: { invoice_id: invoiceId }, sort: "-date" });
   const [partyPhone, setPartyPhone] = useState("");
+  const [partyEmail, setPartyEmail] = useState("");
   useEffect(() => {
-    if (invoice?.party_id) base44.entities.Party.get(invoice.party_id).then((p) => setPartyPhone(p.phone || "")).catch(() => {});
-  }, [invoice?.party_id]);
+    if (invoice?.party_id)
+      base44.entities.Party.get(invoice.party_id)
+        .then((p) => {
+          setPartyPhone(invoice.ordered_by_phone || p.phone || "");
+          setPartyEmail(p.email || "");
+        })
+        .catch(() => {});
+  }, [invoice?.party_id, invoice?.ordered_by_phone]);
   const refresh = () => {
     load();
     reloadPayments();
@@ -436,6 +471,7 @@ function InvoiceDetailPage() {
             <Meta label="Due date" value={formatDate(invoice.due_date)} />
             <Meta label="Place of supply" value={invoice.place_of_supply || "—"} />
             {invoice.eway_bill_number ? <Meta label="E-way bill" value={invoice.eway_bill_number} /> : null}
+            {invoice.order_number ? <Meta label="Order" value={`${invoice.order_number}${invoice.ordered_by ? ` · ${invoice.ordered_by}` : ""}`} /> : null}
           </div>
         </div>
 
@@ -526,6 +562,7 @@ function InvoiceDetailPage() {
         ) : null}
       </div>
 
+      {!cancelled ? <SendPanel invoice={invoice} balance={balance} partyPhone={partyPhone} partyEmail={partyEmail} onChanged={refresh} /> : null}
       {!cancelled ? <PaymentLinkPanel invoice={invoice} balance={balance} partyPhone={partyPhone} onPaid={refresh} /> : null}
       <PaymentDialog open={payOpen} onOpenChange={setPayOpen} invoice={invoice} onSaved={refresh} />
       <AlertDialog open={cancelOpen} onOpenChange={setCancelOpen}>
@@ -551,6 +588,72 @@ function Meta({ label, value }) {
     <div className="flex justify-between gap-6 sm:justify-end">
       <span className="text-muted-foreground">{label}</span>
       <span className="num font-medium">{value}</span>
+    </div>
+  );
+}
+
+/* ---------- Sent to client ---------- */
+
+function SendPanel({ invoice, balance, partyPhone, partyEmail, onChanged }) {
+  const [busy, setBusy] = useState(false);
+  const [manual, setManual] = useState("");
+  const st = sendState(invoice);
+  const sends = invoice.sends || [];
+  const openLink = useCollection("PaymentLink", { query: { invoice_id: invoice.id, status: "created" }, limit: 1 }).items[0];
+  const text = waText({ inv: invoice, balance, link: openLink?.url });
+  const phone = String(partyPhone || "").replace(/\D/g, "").slice(-10);
+  const record = async (via, to) => {
+    setBusy(true);
+    try {
+      const now = new Date().toISOString();
+      await base44.entities.Invoice.update(invoice.id, { sent_at: invoice.sent_at || now, sent_via: invoice.sent_via || via, last_sent_at: now, sends: [...sends, { at: now, via, to: to || "" }] });
+      toast.success(`Marked sent by ${sendViaLabel(via)}`);
+      setManual("");
+      onChanged?.();
+    } catch {
+      toast.error("Could not save");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const undo = async () => {
+    await base44.entities.Invoice.update(invoice.id, { sent_at: "", sent_via: "", last_sent_at: "", sends: [] });
+    toast.success("Marked not sent");
+    onChanged?.();
+  };
+  const subject = `Invoice ${invoice.invoice_number} from LeCasa`;
+  return (
+    <div className="panel mx-auto mt-5 max-w-3xl p-5 print:hidden">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="font-heading text-sm font-semibold">Sent to client?</h2>
+          <p className="mt-1 text-[12px] text-muted-foreground">
+            {st.key === "sent" ? `Yes. First sent ${new Date(invoice.sent_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })} by ${sendViaLabel(invoice.sent_via)}.` : "Not yet. Send it now so the client has it on record."}
+          </p>
+          <p className="mt-1 text-[12px] text-muted-foreground">To attach the PDF, tap Print and choose Save as PDF, then share that file.</p>
+        </div>
+        <StatusPill label={st.label} tone={st.tone} />
+      </div>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <Button asChild className="gap-1.5" onClick={() => record("whatsapp", phone)}>
+          <a href={`https://wa.me/${phone ? `91${phone}` : ""}?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer"><MessageCircle className="h-4 w-4" /> WhatsApp{phone ? ` ${phone}` : ""}</a>
+        </Button>
+        <Button asChild variant="outline" className="gap-1.5" onClick={() => record("email", partyEmail)}>
+          <a href={`mailto:${partyEmail || ""}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`}><Mail className="h-4 w-4" /> Email{partyEmail ? ` ${partyEmail}` : ""}</a>
+        </Button>
+        <select aria-label="Mark sent another way" value={manual} disabled={busy} onChange={(e) => e.target.value && record(e.target.value)} className="min-h-[40px] rounded-md border border-input bg-card px-2 text-[13px]">
+          <option value="">Mark sent another way…</option>
+          {SEND_VIA.filter((v) => !["whatsapp", "email"].includes(v.value)).map((v) => <option key={v.value} value={v.value}>{v.label}</option>)}
+        </select>
+      </div>
+      {sends.length ? (
+        <ul className="mt-4 space-y-1 border-t border-border pt-3 text-[12px] text-muted-foreground">
+          {sends.map((x, i) => (
+            <li key={i} className="flex items-center gap-1.5"><Check className="h-3.5 w-3.5 text-emerald-600" /> {new Date(x.at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })} · {sendViaLabel(x.via)}{x.to ? ` · ${x.to}` : ""}</li>
+          ))}
+          <li><button type="button" onClick={undo} className="text-[12px] underline">Mark as not sent</button></li>
+        </ul>
+      ) : null}
     </div>
   );
 }

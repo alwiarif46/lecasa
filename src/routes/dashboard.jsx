@@ -5,6 +5,7 @@ import { PageHeader, StatCard } from "@/components/common/small";
 import RevenueChart from "@/components/dashboard/RevenueChart";
 import StatusPill from "@/components/common/StatusPill";
 import useCollection from "@/hooks/useCollection";
+import { OPEN_ORDER, sendState } from "@/lib/orders";
 import { Button } from "@/components/ui/button";
 import { formatDate, inr, num, todayISO } from "@/lib/format";
 
@@ -29,6 +30,10 @@ function DashboardPage() {
   const { items: products } = useCollection("Product", { limit: 1000 });
   const { items: staff } = useCollection("Staff", { limit: 500 });
   const { items: today } = useCollection("Attendance", { query: { date: todayISO() }, limit: 500 });
+  const { items: orders } = useCollection("Order", { limit: 2000 });
+  const unsent = allInvoices.filter((i) => sendState(i).key === "unsent");
+  const toInvoice = orders.filter((o) => o.status === "delivered");
+  const openOrders = orders.filter(OPEN_ORDER);
 
   const thisMonth = todayISO().slice(0, 7);
   const months = lastMonths(6);
@@ -70,6 +75,14 @@ function DashboardPage() {
           icon={CalendarCheck}
         />
       </div>
+
+      {unsent.length || toInvoice.length || openOrders.length ? (
+        <div className="mt-4 flex flex-wrap gap-2 text-[13px]">
+          {unsent.length ? <Link to="/invoices" search={{ sent: "no" }} className="rounded-full bg-clay/10 px-3 py-2 font-semibold text-clay ring-1 ring-inset ring-clay/25 hover:bg-clay/15">{unsent.length} invoice{unsent.length === 1 ? "" : "s"} not sent to the client</Link> : null}
+          {toInvoice.length ? <Link to="/orders" className="rounded-full bg-amber-50 px-3 py-2 font-semibold text-amber-800 ring-1 ring-inset ring-amber-200 hover:bg-amber-100 dark:bg-amber-950 dark:text-amber-300 dark:ring-amber-800">{toInvoice.length} delivered order{toInvoice.length === 1 ? "" : "s"} not invoiced</Link> : null}
+          {openOrders.length ? <Link to="/orders" className="rounded-full bg-card px-3 py-2 ring-1 ring-inset ring-border hover:bg-muted">{openOrders.length} open order{openOrders.length === 1 ? "" : "s"}</Link> : null}
+        </div>
+      ) : null}
 
       <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="panel p-5 lg:col-span-2">

@@ -138,10 +138,12 @@ export function buildServer() {
   tool("create_invoice", "Create an invoice", "Make a GST invoice with next number, tax and stock out. For old paper invoices pass invoice_number and affect_stock false. paid_amount records money already received.", {
     party: ref("Party").optional(), invoice_date: date.optional(), due_date: date.optional(), items: z.array(item).min(1), discount: money.optional(), tax_mode: z.enum(["intra", "inter"]).optional(),
     place_of_supply: z.string().optional(), notes: z.string().optional(), invoice_number: z.string().optional(), affect_stock: z.boolean().optional(), paid_amount: money.optional(), payment_mode: z.string().optional(), payment_reference: z.string().optional(),
+    order: z.string().optional().describe("order number or id; links the invoice to who gave the order and marks the order invoiced"),
+    sent_via: z.enum(["whatsapp", "email", "hand", "courier"]).optional().describe("for backfill: the invoice was already sent this way"),
   }, WRITE, ops.createInvoice);
   tool("cancel_invoice", "Cancel an invoice", "Cancel an invoice and return its stock. Ask the user first.", { invoice: z.string().describe("invoice number or id") }, RISKY, ({ invoice }) => ops.cancelInvoice(invoice));
   tool("record_invoice_payment", "Record a payment received", "Money received against an invoice.", { invoice: z.string(), amount: z.number().positive(), date: date.optional(), mode: z.enum(["cash", "bank", "upi", "cheque"]).optional(), reference: z.string().optional(), notes: z.string().optional() }, WRITE, ops.recordPayment);
-  tool("list_invoices", "List invoices", "Invoices with balances. status: unpaid, partial, paid, cancelled, or due (unpaid and partial).", { status: z.enum(["unpaid", "partial", "paid", "cancelled", "due"]).optional(), party: z.string().optional(), from: date.optional(), to: date.optional(), limit: z.number().int().max(500).optional() }, READ, ops.listInvoices);
+  tool("list_invoices", "List invoices", "Invoices with balances, who ordered, and whether each was sent to the client. status: unpaid, partial, paid, cancelled, or due. sent false lists invoices not yet sent.", { status: z.enum(["unpaid", "partial", "paid", "cancelled", "due"]).optional(), party: z.string().optional(), from: date.optional(), to: date.optional(), limit: z.number().int().max(500).optional(), sent: z.boolean().optional() }, READ, ops.listInvoices);
   tool("get_invoice", "Invoice detail", "One invoice with items, tax and payments.", { invoice: z.string() }, READ, ({ invoice }) => ops.getInvoice(invoice));
 
   /* People and pay */
@@ -237,6 +239,16 @@ export function buildServer() {
   tool("list_payouts", "List payouts", "Payouts with status: awaiting_approval, processing, processed (with bank UTR), failed, reversed, rejected.", { status: z.string().optional(), payee: z.string().optional() }, READ, pay.listPayouts);
   tool("check_payouts", "Check payouts", "Ask the gateways for the latest status of payouts in progress; successful ones are added to the staff, contractor or expense registers.", {}, WRITE, () => pay.syncOpenPayouts());
   tool("cancel_payout_request", "Cancel a payout request", "Cancel a payout that is still waiting for approval.", { id: z.string(), reason: z.string().optional() }, WRITE, pay.cancelPayoutRequest);
+
+  /* Orders: who gave the order, and was the invoice sent */
+  tool("save_order", "Add or edit an order", "Record an order: client, who gave it (name, phone), how it came in, who on our side took it, what was ordered, expected value, needed-by date, site. Update by id or order number, including status (new, confirmed, in_production, ready, delivered, cancelled).", {
+    id: z.string().optional(), party: z.string().optional(), ordered_by_name: z.string().optional(), ordered_by_phone: z.string().optional(),
+    received_via: z.enum(["call", "whatsapp", "visit", "site", "email", "reference", "other"]).optional(), taken_by: z.string().optional().describe("staff member who took the order"),
+    order_date: date.optional(), needed_by: date.optional(), description: z.string().optional(), estimated_value: money.optional(), site: z.string().optional(),
+    status: z.enum(["new", "confirmed", "in_production", "ready", "delivered", "cancelled"]).optional(), notes: z.string().optional(),
+  }, WRITE, ops.saveOrder);
+  tool("list_orders", "List orders", "Orders with who gave them and their invoice. view: open, to_invoice (delivered but no invoice), invoice_not_sent.", { view: z.enum(["open", "to_invoice", "invoice_not_sent"]).optional(), status: z.string().optional(), party: z.string().optional() }, READ, ops.listOrders);
+  tool("mark_invoice_sent", "Mark invoice sent", "Record that an invoice was sent to the client by WhatsApp, email, hand or courier (date for old ones). undo true marks it not sent.", { invoice: z.string(), via: z.enum(["whatsapp", "email", "hand", "courier"]).optional(), to: z.string().optional().describe("phone or email it went to"), date: date.optional(), undo: z.boolean().optional() }, WRITE, ops.markInvoiceSent);
 
   return s;
 }
