@@ -2,6 +2,7 @@
 import { withDb, setTimezone } from "./db.js";
 import { handleData } from "./api.js";
 import { buildServer, keyOk } from "./mcp.js";
+import { razorpayWebhook, payuWebhook } from "./payments.js";
 
 function loadEnv(env = {}) {
   for (const [k, v] of Object.entries(env)) if (typeof v === "string") process.env[k] = v;
@@ -81,5 +82,31 @@ export async function mcpRequest(request, env, key) {
   } catch (err) {
     console.error(err);
     return json(500, { jsonrpc: "2.0", error: { code: -32603, message: err.status ? err.message : "Server error" }, id: null });
+  }
+}
+
+/** Payment gateway webhooks: /webhooks/razorpay (signed) and /webhooks/payu (re-checked with PayU). */
+export async function webhookRequest(request, env, provider) {
+  loadEnv(env);
+  if (request.method !== "POST") return new Response("POST only", { status: 405 });
+  const raw = await request.text();
+  try {
+    const out = await withDb(process.env.DATABASE_URL, async () => {
+      if (provider === "razorpay") return razorpayWebhook(raw, request.headers.get("x-razorpay-signature") || "");
+      if (provider === "payu") {
+        let body = {};
+        try {
+          body = raw.trim().startsWith("{") ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw));
+        } catch {
+          body = {};
+        }
+        return payuWebhook(body);
+      }
+      return { status: 404, body: "unknown" };
+    });
+    return new Response(out.body, { status: out.status });
+  } catch (err) {
+    console.error(err);
+    return new Response("error", { status: 500 });
   }
 }

@@ -63,5 +63,12 @@ export async function query(sql, params = []) {
   const run = als.getStore() || fallback;
   if (!run) throw Object.assign(new Error("No database connection."), { status: 500 });
   await ensureSchema(run);
-  return run(sql, params);
+  try {
+    return await run(sql, params);
+  } catch (err) {
+    if (err?.code !== "42P01") throw err; // table missing (new database): create it and try once more
+    schemaReady = false;
+    await ensureSchema(run);
+    return run(sql, params);
+  }
 }

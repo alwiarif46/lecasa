@@ -8,6 +8,7 @@ import { PageHeader, TableCard, EmptyState, SearchField, Field } from "@/compone
 import StatusPill from "@/components/common/StatusPill";
 import Picker from "@/components/common/Picker";
 import PaymentDialog from "@/components/invoices/PaymentDialog";
+import PaymentLinkPanel from "@/components/payments/PaymentLinkPanel";
 import useCollection from "@/hooks/useCollection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -345,6 +346,10 @@ function InvoiceDetailPage() {
   }, [invoiceId, version]);
 
   const { items: payments, reload: reloadPayments } = useCollection("Payment", { query: { invoice_id: invoiceId }, sort: "-date" });
+  const [partyPhone, setPartyPhone] = useState("");
+  useEffect(() => {
+    if (invoice?.party_id) base44.entities.Party.get(invoice.party_id).then((p) => setPartyPhone(p.phone || "")).catch(() => {});
+  }, [invoice?.party_id]);
   const refresh = () => {
     load();
     reloadPayments();
@@ -521,6 +526,7 @@ function InvoiceDetailPage() {
         ) : null}
       </div>
 
+      {!cancelled ? <PaymentLinkPanel invoice={invoice} balance={balance} partyPhone={partyPhone} onPaid={refresh} /> : null}
       <PaymentDialog open={payOpen} onOpenChange={setPayOpen} invoice={invoice} onSaved={refresh} />
       <AlertDialog open={cancelOpen} onOpenChange={setCancelOpen}>
         <AlertDialogContent>

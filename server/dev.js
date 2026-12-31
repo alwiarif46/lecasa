@@ -2,7 +2,7 @@
 // Uses DATABASE_URL if set, else an embedded Postgres (PGlite) in memory or LECASA_PGLITE_DIR.
 import http from "node:http";
 import { useQuery } from "./db.js";
-import { dataRequest, mcpRequest } from "./http.js";
+import { dataRequest, mcpRequest, webhookRequest } from "./http.js";
 
 if (!process.env.DATABASE_URL) {
   const { PGlite } = await import("@electric-sql/pglite");
@@ -21,6 +21,7 @@ http
     const m = url.pathname.match(/^\/mcp\/([^/]+)$/);
     if (url.pathname === "/api/data") response = await dataRequest(request, process.env);
     else if (m) response = await mcpRequest(request, process.env, m[1]);
+    else if (url.pathname === "/webhooks/razorpay" || url.pathname === "/webhooks/payu") response = await webhookRequest(request, process.env, url.pathname.split("/")[2]);
     else response = new Response("Not found", { status: 404 });
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(Buffer.from(await response.arrayBuffer()));

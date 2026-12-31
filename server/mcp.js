@@ -3,6 +3,8 @@ import { timingSafeEqual } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import * as ops from "./ops.js";
+import * as pay from "./payments.js";
+import { GatewayError } from "./gateways.js";
 import { entities as E } from "./store.js";
 import { ENTITIES, describeText } from "./schema.js";
 
@@ -11,6 +13,7 @@ const month = z.string().regex(/^\d{4}-\d{2}$/).describe("YYYY-MM");
 const ref = (what) => z.string().describe(`${what}: id or name`);
 const money = z.number().nonnegative();
 const entityName = z.enum(Object.keys(ENTITIES));
+const MONEY_OUT = new Set(["Payee", "Payout", "PaymentLink"]);
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
@@ -23,7 +26,7 @@ function wrap(fn) {
     try {
       return out(await fn(args || {}));
     } catch (err) {
-      const msg = err instanceof ops.OpError || err.status ? err.message : `Server error: ${err.message}`;
+      const msg = err instanceof ops.OpError || err instanceof GatewayError || err.status ? err.message : `Server error: ${err.message}`;
       return { isError: true, content: [{ type: "text", text: msg }] };
     }
   };
@@ -41,6 +44,7 @@ const LINKS = [
 async function importRecords({ entity, rows, dry_run = true }) {
   const spec = ENTITIES[entity];
   if (entity === "AppUser") throw new ops.OpError("Use save_login for logins, so PINs are hashed.");
+  if (MONEY_OUT.has(entity)) throw new ops.OpError("Use save_payee, request_payout or create_payment_link.");
   const ready = [];
   const problems = [];
   for (const [i, raw] of rows.entries()) {
@@ -69,7 +73,7 @@ async function importRecords({ entity, rows, dry_run = true }) {
 export function buildServer() {
   const s = new McpServer({ name: "lecasa-erp", version: "1.0.0" }, {
     instructions:
-      "LeCasa ERP for a UPVC doors and windows factory. Money is in rupees, dates YYYY-MM-DD, India time. Use names or ids for people, sites, parties and products; tools reply with choices when a name is ambiguous. Prefer the specific tools (create_invoice, mark_attendance, add_expenses, hire_contractor) over import_records, because they apply tax, numbering, stock and pay rules. For backfill from paper or files: read the document, call the tool with dry_run where offered, show the user what will be saved, then save. Old invoices: pass invoice_number from the paper and affect_stock false.",
+      "LeCasa ERP for a UPVC doors and windows factory. Money is in rupees, dates YYYY-MM-DD, India time. Use names or ids for people, sites, parties and products; tools reply with choices when a name is ambiguous. Prefer the specific tools (create_invoice, mark_attendance, add_expenses, hire_contractor) over import_records, because they apply tax, numbering, stock and pay rules. For backfill from paper or files: read the document, call the tool with dry_run where offered, show the user what will be saved, then save. Old invoices: pass invoice_number from the paper and affect_stock false. Payments: create_payment_link collects from clients; request_payout only prepares a payout, and the owner approves it in the app with a PIN. Never say money was sent until list_payouts shows processed.",
   });
   const tool = (name, title, description, input, annotations, fn) => s.registerTool(name, { title, description, inputSchema: input, annotations }, wrap(fn));
 
@@ -80,13 +84,15 @@ export function buildServer() {
     entity: entityName, where: z.record(z.any()).optional(), sort: z.string().optional().describe("field, or -field for newest first"), limit: z.number().int().min(1).max(500).optional(),
   }, READ, async ({ entity, where = {}, sort = "-created_date", limit = 50 }) => {
     const rows = await E[entity].filter(where, { sort, limit });
-    return { count: rows.length, rows: entity === "AppUser" ? rows.map(({ pin_hash, pin_seed, ...u }) => u) : rows.map((r) => (r.photos?.length ? { ...r, photos: `${r.photos.length} photo(s)` } : r)) };
+    const shaped = entity === "AppUser" ? rows.map(({ pin_hash, pin_seed, ...u }) => u) : entity === "Payee" ? rows.map(pay.publicPayee) : rows.map((r) => (r.photos?.length ? { ...r, photos: `${r.photos.length} photo(s)` } : r));
+    return { count: rows.length, rows: shaped };
   });
   tool("import_records", "Import records (backfill)", "Bulk add records of any type from paper registers, spreadsheets or old files. Names in staff/site/party/contractor/product are matched to ids. Runs as a dry run unless dry_run is false.", {
     entity: entityName, rows: z.array(z.record(z.any())).min(1).max(500), dry_run: z.boolean().optional(),
   }, WRITE, importRecords);
   tool("update_record", "Update a record", "Change fields on one record of any type. Prefer the specific tools where one exists.", { entity: entityName, id: z.string(), changes: z.record(z.any()) }, WRITE, async ({ entity, id, changes }) => {
     if (entity === "AppUser") throw new ops.OpError("Use save_login for logins.");
+    if (MONEY_OUT.has(entity)) throw new ops.OpError("Payees, payouts and payment links change only through their own tools or the app.");
     if (entity === "Product" && "stock_qty" in changes) throw new ops.OpError("Use adjust_stock so the stock register stays correct.");
     if (entity === "Invoice" && Object.keys(changes).some((k) => !["notes", "due_date", "place_of_supply"].includes(k))) throw new ops.OpError("Invoices only allow notes, due_date and place_of_supply to change here. Cancel and recreate to change items or amounts; payments go through record_invoice_payment.");
     if (["Payment", "StockMovement", "SiteCheckin"].includes(entity)) throw new ops.OpError(`${entity} records are a register and are not edited. ${entity === "Payment" ? "Use remove_invoice_payment and record it again." : ""}`.trim());
@@ -100,6 +106,7 @@ export function buildServer() {
     if (entity === "Payment") throw new ops.OpError("Use remove_invoice_payment so the invoice balance is corrected.");
     if (entity === "StockMovement") throw new ops.OpError("Stock register lines are not deleted. Use adjust_stock to correct stock.");
     if (entity === "AppUser") throw new ops.OpError("Switch the login off with save_login (active false).");
+    if (MONEY_OUT.has(entity)) throw new ops.OpError("Payees are switched off with save_payee (active false); payouts and links are cancelled, not deleted.");
     const r = await E[entity].get(id);
     await E[entity].delete(id);
     return { deleted: entity, id, name: r.name || r.title || r.invoice_number || "" };
@@ -211,6 +218,25 @@ export function buildServer() {
   tool("contractor_detail", "Contractor detail", "One contractor's jobs, work log and payments, with earned, paid and due.", { contractor: ref("Contractor") }, READ, ops.contractorDetail);
   tool("team_board", "Team board", "Which staff and contractors are at which active site, who is free, and sites with no one.", {}, READ, () => ops.teamBoard());
   tool("location_consents", "Location consents", "Who has agreed to location use at check-in, and when.", {}, READ, () => ops.consentList());
+
+  /* Payments: links to collect from clients, payouts to staff, contractors and suppliers */
+  const provider = z.enum(["razorpay", "payu"]).optional().describe("leave out to use whichever is set up");
+  tool("payment_gateways", "Payment gateways", "Which of Razorpay and PayU are set up for payment links and payouts, test or live, and the daily payout limit.", {}, READ, () => pay.paymentsConfig());
+  tool("create_payment_link", "Payment link for an invoice", "Create a Razorpay or PayU link for the balance due on an invoice. Share the url with the client; notify true also sends it by SMS and email. Payments are recorded on the invoice automatically.", { invoice: z.string(), provider, notify: z.boolean().optional() }, WRITE, pay.createPaymentLink);
+  tool("check_payment_links", "Check payment links", "Ask the gateways whether open links were paid, and record any money received on the invoices.", { invoice: z.string().optional(), provider }, WRITE, pay.syncOpenLinks);
+  tool("list_payment_links", "List payment links", "Payment links with status and amount received.", { status: z.enum(["created", "partially_paid", "paid", "expired", "cancelled"]).optional(), invoice: z.string().optional() }, READ, pay.listPaymentLinks);
+  tool("cancel_payment_link", "Cancel a payment link", "Stop a link from being paid.", { id: z.string() }, RISKY, pay.cancelPaymentLink);
+  tool("save_payee", "Add or edit a payee", "Bank account (account number + IFSC) or UPI ID that money is sent to, linked to a staff member, contractor or supplier. Account numbers are stored encrypted and never shown again.", {
+    id: z.string().optional(), name: z.string().optional(), staff: z.string().optional(), contractor: z.string().optional(), supplier: z.string().optional(), method: z.enum(["bank", "upi"]).optional(),
+    account_name: z.string().optional().describe("name on the bank account"), account_number: z.string().optional(), ifsc: z.string().optional(), vpa: z.string().optional().describe("UPI ID"), phone: z.string().optional(), email: z.string().optional(), active: z.boolean().optional(), notes: z.string().optional(),
+  }, WRITE, pay.savePayee);
+  tool("list_payees", "List payees", "Payees with method, last 4 digits or UPI ID, and who they are linked to.", { include_inactive: z.boolean().optional() }, READ, pay.listPayees);
+  tool("request_payout", "Request a payout", "Prepare a bank or UPI payment to a payee (salary, advance, contractor, vendor, refund). It waits for the owner, who approves each payout in the app with their PIN. Claude cannot approve or send money.", {
+    payee: z.string(), amount: z.number().positive(), purpose: z.enum(["salary", "advance", "contractor", "vendor", "refund", "other"]).optional(), mode: z.enum(["IMPS", "NEFT", "RTGS", "UPI"]).optional(), provider, note: z.string().optional(), month: month.optional().describe("salary month"), job: z.string().optional().describe("contractor job id"),
+  }, WRITE, (a) => pay.requestPayout({ ...a, requested_by: "Claude" }));
+  tool("list_payouts", "List payouts", "Payouts with status: awaiting_approval, processing, processed (with bank UTR), failed, reversed, rejected.", { status: z.string().optional(), payee: z.string().optional() }, READ, pay.listPayouts);
+  tool("check_payouts", "Check payouts", "Ask the gateways for the latest status of payouts in progress; successful ones are added to the staff, contractor or expense registers.", {}, WRITE, () => pay.syncOpenPayouts());
+  tool("cancel_payout_request", "Cancel a payout request", "Cancel a payout that is still waiting for approval.", { id: z.string(), reason: z.string().optional() }, WRITE, pay.cancelPayoutRequest);
 
   return s;
 }

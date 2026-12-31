@@ -105,6 +105,15 @@ export function entity(name) {
       if (!res.rows[0]) throw Object.assign(new Error(`${name} ${id} not found`), { status: 404 });
       return row(res.rows[0]);
     },
+    /** Update only if data[field] currently equals from. Returns null when it did not match (lost a race). */
+    async transition(id, field, from, patch = {}) {
+      if (!SAFE.test(field)) throw Object.assign(new Error(`Bad field name: ${field}`), { status: 400 });
+      const res = await query(
+        `update lecasa_records set data = data || $3::jsonb, updated_date = now() where entity = $1 and id = $2 and data->>'${field}' = $4 returning *`,
+        [name, String(id), JSON.stringify(patch), String(from)]
+      );
+      return row(res.rows[0]);
+    },
     async delete(id) {
       await query("delete from lecasa_records where entity = $1 and id = $2", [name, String(id)]);
       return { id };

@@ -34,7 +34,43 @@ The site is static files in `dist`. The API (`/api/data`) and the MCP server (`/
 
 Server dates follow India time (`LECASA_TZ`, default `Asia/Kolkata`).
 
-## 3. Claude connector (MCP)
+## 3. Payments: Razorpay and PayU (optional)
+
+Add only the keys for the gateways you use. Use test keys first, then swap in live keys.
+
+**Money in (payment links on invoices)**
+
+| Gateway | Secrets to add in Cloudflare |
+|---|---|
+| Razorpay | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` (Dashboard, Account and Settings, API Keys) |
+| PayU | `PAYU_MERCHANT_ID`, `PAYU_CLIENT_ID`, `PAYU_CLIENT_SECRET` (Dashboard, Developers, API keys for Payment Links), plus plain variable `PAYU_ENV` = `live` when you go live (default is test) |
+
+**Money out (payouts to staff, contractors, suppliers)**
+
+| Gateway | Secrets to add in Cloudflare |
+|---|---|
+| RazorpayX | the same Razorpay keys, plus `RAZORPAYX_ACCOUNT_NUMBER` (RazorpayX dashboard: your RazorpayX Lite or current account number, not a beneficiary's) |
+| PayU Payouts | `PAYU_PAYOUT_MERCHANT_ID`, `PAYU_PAYOUT_CLIENT_ID`, `PAYU_PAYOUT_CLIENT_SECRET` (PayU Payouts dashboard) |
+
+Also set:
+
+- `PAYOUT_DAILY_LIMIT`: the most that can be paid out in one day, in rupees (default 200000).
+- `PAYEE_KEY`: a separate long random text used to encrypt bank account numbers. Set it once and never change it. If it changes, saved accounts must be entered again.
+
+**Webhooks** (so payments update by themselves)
+
+- Razorpay Dashboard, Webhooks: URL `https://<your-pages-domain>/webhooks/razorpay`, choose a secret and add it in Cloudflare as `RAZORPAY_WEBHOOK_SECRET`. Events: `payment_link.paid`, `payment_link.partially_paid`. For RazorpayX (in the RazorpayX dashboard, webhooks): `payout.processed`, `payout.failed`, `payout.reversed`, `payout.updated`.
+- PayU Dashboard, Webhooks (payments): `https://<your-pages-domain>/webhooks/payu`. PayU Payouts webhooks: the same URL. PayU does not sign webhooks, so LeCasa treats them only as a nudge and confirms every payment and payout with PayU's own API before recording it.
+- Without webhooks, use **Check payment** on the invoice or **Check status** on the Payments page.
+
+**How payouts work**
+
+1. Add a payee on **Payments** (bank account + IFSC, or UPI ID). Account numbers are stored encrypted; only the last 4 digits are ever shown.
+2. Prepare a payout (you, or Claude through the connector). It waits under **Waiting for your approval**.
+3. You tap **Approve and send** and enter your PIN. Only the owner can approve, one payout at a time, within the daily limit. Two taps at once still send once.
+4. When the bank confirms, the payout shows **Paid** with the bank reference (UTR) and is added to the staff ledger, contractor payments, or expenses (category "Supplier payments" or "Payouts").
+
+## 4. Claude connector (MCP)
 
 1. In claude.ai open **Settings, Connectors, Add custom connector**.
 2. Name: `LeCasa`. URL: `https://<your-pages-domain>/mcp/<LECASA_MCP_KEY>`.
@@ -42,7 +78,7 @@ Server dates follow India time (`LECASA_TZ`, default `Asia/Kolkata`).
 
 Anyone who has this URL has full owner access. Keep it private. To revoke it, change `LECASA_MCP_KEY` in Cloudflare and redeploy, then update the connector URL.
 
-### What Claude can do with it (64 tools)
+### What Claude can do with it (75 tools)
 
 - **Overview:** sales and dues this month, overdue invoices, low stock, sites needing attention, who is on site.
 - **Clients, suppliers and billing:** add or edit clients and suppliers, client list with balances and credit limits, GST invoices (numbering, CGST/SGST or IGST, stock out), record or remove payments, cancel invoices (stock back), client statements, e-way bills linked to invoices, sales and GST report by month, day or client.
@@ -52,6 +88,7 @@ Anyone who has this URL has full owner access. Keep it private. To revoke it, ch
 - **Sites:** add or edit sites (with a Google Maps link for the check-in point), assign people with roles, team board, post updates, report and close issues, add and close pending items, needs-attention list.
 - **Field:** who checked in where today, a person's month of check-ins, enter a check-in from a paper register, who has agreed to location use.
 - **Contractors:** add, hire for a site by day, sqft or fixed amount, change a job's rate or finish it, log work, pay or advance, balances, full detail per contractor.
+- **Payments:** payment links for invoices (Razorpay or PayU), check whether they were paid, payees with bank or UPI details, payout requests to staff, contractors and suppliers, payout status. Claude can prepare a payout but cannot approve or send it.
 - **Logins:** create logins, reset PINs, switch logins off.
 - **Any record:** describe the data, search any record type, update or delete one record, bulk import. Edits that would break totals (invoice amounts, payments, stock, salary sheets) are refused and point to the right tool.
 

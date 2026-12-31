@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, Navigate, Outlet, useRouterState } from "@tanstack/react-router";
 import {
-  LayoutDashboard, Users, Truck, FileText, Boxes, HardHat, CalendarCheck, Wallet, Receipt, Route as RouteIcon, Menu, RotateCcw, MapPin, UsersRound, Hammer, LocateFixed, LogIn, LogOut, ClipboardPen, History, KeyRound,
+  LayoutDashboard, Users, Truck, FileText, Boxes, HardHat, CalendarCheck, Wallet, Receipt, Route as RouteIcon, Menu, RotateCcw, MapPin, UsersRound, Hammer, LocateFixed, LogIn, LogOut, ClipboardPen, History, KeyRound, Banknote,
 } from "lucide-react";
 import { toast } from "sonner";
 import { base44, IS_REMOTE } from "@/api/base44Client";
@@ -36,7 +36,7 @@ const GROUPS = [
       { label: "Contractors", to: "/contractors", icon: Hammer },
     ],
   },
-  { title: "Costs", items: [{ label: "Expenses", to: "/expenses", icon: Receipt }] },
+  { title: "Costs", items: [{ label: "Expenses", to: "/expenses", icon: Receipt }, { label: "Payments", to: "/payments", icon: Banknote }] },
   {
     title: "People",
     items: [

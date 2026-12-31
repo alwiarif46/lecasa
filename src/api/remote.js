@@ -51,3 +51,8 @@ export const remoteClient = {
     throw new Error("Shared data cannot be reset from the app.");
   },
 };
+
+/** Owner payment actions (links, payees, payouts). Live site only. */
+export async function pay(action, body = {}) {
+  return (await call({ action, ...body })).result;
+}
