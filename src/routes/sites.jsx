@@ -11,6 +11,8 @@ import { PageHeader, TableCard, EmptyState, SearchField, StatCard } from "@/comp
 import StatusPill from "@/components/common/StatusPill";
 import DeleteButton from "@/components/common/DeleteButton";
 import { SiteDialog, UpdateDialog, IssueDialog, ResolveDialog, PendingDialog, AssignDialog } from "@/components/sites/SiteDialogs";
+import ContractorJobs from "@/components/contractors/ContractorJobs";
+import { basisOf, jobProgress, ledger, rateText } from "@/lib/contractors";
 import useCollection from "@/hooks/useCollection";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -41,6 +43,10 @@ function useSiteData() {
   const pending = useCollection("SitePending", { ...big, sort: "due_date" });
   const staff = useCollection("Staff", { ...big, sort: "name" });
   const parties = useCollection("Party", { ...big, sort: "name" });
+  const contractors = useCollection("Contractor", { ...big, sort: "name" });
+  const cjobs = useCollection("ContractorJob", big);
+  const clogs = useCollection("ContractorLog", { ...big, sort: "-date" });
+  const cpay = useCollection("ContractorPayment", { ...big, sort: "-date" });
   const today = todayISO();
 
   const by = useMemo(() => {
@@ -50,6 +56,7 @@ function useSiteData() {
       updates: groupBy(updates.items, "site_id"),
       issues: groupBy(issues.items, "site_id"),
       pending: groupBy(pending.items, "site_id"),
+      cjobs: groupBy(cjobs.items, "site_id"),
       activeTeam,
     };
   }, [team.items, updates.items, issues.items, pending.items]);
@@ -58,14 +65,19 @@ function useSiteData() {
     () =>
       sites.items.map((site) => {
         const data = { team: by.team[site.id] || [], updates: by.updates[site.id] || [], issues: by.issues[site.id] || [], pending: by.pending[site.id] || [] };
-        return { ...site, ...data, health: siteHealth(site, data, today) };
+        const jobs = by.cjobs[site.id] || [];
+        const crews = jobs.filter((j) => j.status !== "done");
+        return { ...site, ...data, jobs, crews, health: siteHealth(site, { ...data, team: [...data.team, ...crews] }, today) };
       }),
     [sites.items, by, today]
   );
 
-  const reload = () => [sites, team, updates, issues, pending].forEach((c) => c.reload());
+  const reload = () => [sites, team, updates, issues, pending, contractors, cjobs, clogs, cpay].forEach((c) => c.reload());
   const loading = [sites, team, updates, issues, pending].some((c) => c.loading);
-  return { sites: enriched, staff: staff.items, parties: parties.items, team: by.activeTeam, allTeam: team.items, issues: issues.items, pending: pending.items, loading, reload, today };
+  return {
+    sites: enriched, staff: staff.items, parties: parties.items, team: by.activeTeam, allTeam: team.items, issues: issues.items, pending: pending.items,
+    contractors: contractors.items, cjobs: cjobs.items, clogs: clogs.items, cpay: cpay.items, loading, reload, today,
+  };
 }
 
 /* ---------- Sites board ---------- */
@@ -205,7 +217,12 @@ function buildAttention(d) {
     const last = s.updates[0]?.date;
     const silent = last ? daysBetween(last, d.today) : null;
     if (silent === null || silent >= 2) out.push({ key: `u${s.id}`, site: s, level: 1, text: last ? `No update for ${silent} days` : "No update posted yet", who: s.team.map((t) => t.staff_name).join(", ") || "", tag: "silent" });
-    if (!s.team.length) out.push({ key: `t${s.id}`, site: s, level: 2, text: "No one assigned to this site", tag: "team" });
+    if (!s.team.length && !s.crews.length) out.push({ key: `t${s.id}`, site: s, level: 2, text: "No one assigned to this site", tag: "team" });
+    s.crews.forEach((j) => {
+      const lastLog = d.clogs.find((l) => l.job_id === j.id)?.date || j.start_date;
+      const gap = lastLog ? daysBetween(lastLog, d.today) : 0;
+      if (gap >= 3) out.push({ key: `c${j.id}`, site: s, level: 1, text: `No work logged for ${j.contractor_name} in ${gap} days`, who: basisOf(j.basis).label, tag: "contractor" });
+    });
   });
   return out.filter((a) => a.site).sort((a, b) => b.level - a.level);
 }
@@ -240,10 +257,10 @@ function SiteCard({ site, today }) {
       <div className="mt-4 grid grid-cols-3 gap-2 border-t border-border pt-3 text-center">
         <Count n={openIssues} label="Issues" warn={openIssues > 0} />
         <Count n={openPending} label="Pending" warn={overdue > 0} sub={overdue ? `${overdue} late` : ""} />
-        <Count n={site.team.length} label="People" warn={!site.team.length} />
+        <Count n={site.team.length + site.crews.length} label={site.crews.length ? `${site.crews.length} contractor${site.crews.length > 1 ? "s" : ""}` : "People"} warn={!site.team.length && !site.crews.length} />
       </div>
       <div className="mt-3 flex items-center justify-between gap-2 text-[12px] text-muted-foreground">
-        <span className="truncate">{site.team.map((t) => t.staff_name).join(", ") || "No one assigned"}</span>
+        <span className="truncate">{[...site.team.map((t) => t.staff_name), ...site.crews.map((j) => j.contractor_name)].join(", ") || "No one assigned"}</span>
         <span className="shrink-0">Update {ago(last?.date, today)}</span>
       </div>
     </Link>
@@ -253,7 +270,7 @@ function SiteCard({ site, today }) {
 function Count({ n, label: l, warn, sub }) {
   return (
     <div>
-      <p className={cn("num font-display text-2xl leading-none", warn && n > 0 && "text-clay", warn && n === 0 && l === "People" && "text-clay")}>{n}</p>
+      <p className={cn("num font-display text-2xl leading-none", warn && "text-clay")}>{n}</p>
       <p className="mt-1 text-[11px] text-muted-foreground">{sub || l}</p>
     </div>
   );
@@ -316,7 +333,7 @@ function SiteDetailPage() {
     }
   };
   const stageIndex = STAGES.findIndex((x) => x.value === site.stage);
-  const timeline = buildTimeline(site);
+  const timeline = buildTimeline(site, d.clogs, d.cpay);
 
   return (
     <>
@@ -416,12 +433,35 @@ function SiteDetailPage() {
               </details>
             ) : null}
           </TableCard>
+
+          <ContractorJobs
+            title="Contractors on this site"
+            jobs={site.jobs}
+            logs={d.clogs}
+            payments={d.cpay}
+            contractors={d.contractors}
+            sites={d.sites}
+            site={site}
+            onChanged={d.reload}
+          />
         </div>
 
         <div className="space-y-5">
-          <TableCard title="Team on site" subtitle={site.team.length ? `${site.team.length} assigned` : "No one assigned"} action={<Button variant="outline" className="gap-1.5" onClick={() => openD("assign")}><UserPlus className="h-4 w-4" /> Assign</Button>}>
+          <TableCard title="Team on site" subtitle={site.team.length || site.crews.length ? `${site.team.length} staff · ${site.crews.length} contractor${site.crews.length === 1 ? "" : "s"}` : "No one assigned"} action={<Button variant="outline" className="gap-1.5" onClick={() => openD("assign")}><UserPlus className="h-4 w-4" /> Assign</Button>}>
+            {site.crews.length ? (
+              <ul className="divide-y divide-border border-t border-border">
+                {site.crews.map((j) => (
+                  <li key={j.id} className="px-5 py-2.5">
+                    <Link to="/contractors/$contractorId" params={{ contractorId: j.contractor_id }} className="hover:underline">
+                      <span className="block text-[14px] font-medium">{j.contractor_name} <StatusPill label="Contractor" tone="clay" className="ml-1 align-middle" /></span>
+                      <span className="block text-[12px] text-muted-foreground">{rateText(j)} · {jobProgress(j, d.clogs).doneLabel}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             {site.team.length === 0 ? (
-              <p className="px-5 py-6 text-center text-[13px] text-clay">Assign a supervisor so someone owns this site.</p>
+              <p className="border-t border-border px-5 py-6 text-center text-[13px] text-clay">Assign a supervisor so someone owns this site.</p>
             ) : (
               <ul className="divide-y divide-border border-t border-border">
                 {site.team.map((a) => (
@@ -444,6 +484,7 @@ function SiteDetailPage() {
             <Info k="Started" v={formatDate(site.start_date)} />
             <Info k="Target" v={formatDate(site.target_date)} />
             <Info k="Value" v={site.value ? inr(site.value) : ""} />
+            {site.jobs.length ? <Info k="Contractor cost so far" v={inr(ledger(site.jobs, d.clogs, []).earned)} /> : null}
             <Info k="Status" v={label([{ value: "active", label: "Active" }, { value: "on_hold", label: "On hold" }, { value: "completed", label: "Completed" }], site.status)} />
             {site.notes ? <p className="border-t border-border pt-2 text-muted-foreground">{site.notes}</p> : null}
           </div>
@@ -533,8 +574,15 @@ function Info({ k, v, icon: Icon }) {
   );
 }
 
-function buildTimeline(site) {
+function buildTimeline(site, clogs = [], cpay = []) {
   const t = [];
+  const jobIds = new Set(site.jobs.map((j) => j.id));
+  clogs.filter((l) => jobIds.has(l.job_id)).forEach((l) => {
+    const job = site.jobs.find((j) => j.id === l.job_id);
+    const qty = job.basis === "fixed" ? `${l.percent}% finished` : job.basis === "sqft" ? `${l.sqft} sqft` : `${l.days} day${Number(l.days) === 1 ? "" : "s"}`;
+    t.push({ key: `cl${l.id}`, date: l.date, who: l.contractor_name, dot: "bg-amber-500", title: `Contractor work: ${qty} · ₹${(Number(l.amount) || 0).toLocaleString("en-IN")}`, body: l.note });
+  });
+  cpay.filter((p) => jobIds.has(p.job_id)).forEach((p) => t.push({ key: `cp${p.id}`, date: p.date, who: p.contractor_name, dot: "bg-muted-foreground", title: `${p.type === "advance" ? "Advance" : "Paid"} ₹${(Number(p.amount) || 0).toLocaleString("en-IN")} to contractor` }));
   site.updates.forEach((u) => t.push({ key: `u${u.id}`, date: u.date, who: u.staff_name, dot: "bg-clay", title: `Daily update · ${Number(u.progress) || 0}% done${u.stage_to ? ` · moved to ${stageLabel(u.stage_to)}` : ""}`, body: u.note, photos: u.photos }));
   site.issues.forEach((i) => {
     t.push({ key: `i${i.id}`, date: i.reported_date, who: i.reported_by, dot: "bg-rose-600", title: `Issue reported: ${i.title}`, body: i.details, photos: i.photos });
@@ -553,7 +601,7 @@ function TeamBoardPage() {
   const teamByStaff = groupBy(d.team, "staff_id");
   const siteOf = Object.fromEntries(d.sites.map((s) => [s.id, s]));
   const unassigned = activeStaff.filter((s) => !(teamByStaff[s.id] || []).some((a) => siteOf[a.site_id]?.status === "active"));
-  const sitesNoTeam = d.sites.filter((s) => s.status === "active" && !s.team.length);
+  const sitesNoTeam = d.sites.filter((s) => s.status === "active" && !s.team.length && !s.crews.length);
 
   const endAssignment = async (a) => {
     try {
@@ -567,7 +615,7 @@ function TeamBoardPage() {
 
   return (
     <>
-      <PageHeader eyebrow="Sites" title="Team board" description="Who is working at which site, and what each person still owes." actions={<Button className="gap-1.5" onClick={() => setAssign({})} disabled={!activeStaff.length}><UserPlus className="h-4 w-4" /> Assign someone</Button>} />
+      <PageHeader eyebrow="Sites" title="Team board" description="Your staff and outside contractors: who is at which site, and what each still owes." actions={<Button className="gap-1.5" onClick={() => setAssign({})} disabled={!activeStaff.length}><UserPlus className="h-4 w-4" /> Assign someone</Button>} />
       <div className="mb-5 flex flex-wrap items-center gap-x-8 gap-y-3">
         <div><p className="eyebrow">On a site</p><p className="num font-display text-3xl">{activeStaff.length - unassigned.length}</p></div>
         <div className="h-8 w-px bg-border" />
@@ -636,6 +684,50 @@ function TeamBoardPage() {
           </table>
         )}
       </TableCard>
+      <div className="mt-6">
+        <TableCard title="Outside contractors" subtitle="Hired per site by the day, per sqft or fixed amount" action={<Button asChild variant="outline"><Link to="/contractors">All contractors</Link></Button>}>
+          {d.contractors.filter((c) => c.status !== "inactive").length === 0 ? (
+            <p className="px-5 py-8 text-center text-[13px] text-muted-foreground">No contractors yet. Add them under Contractors, then hire them from a site page.</p>
+          ) : (
+            <table className="w-full min-w-[600px] text-left">
+              <thead>
+                <tr className="border-y border-border bg-muted/40 text-[11px] text-muted-foreground">
+                  <th className="px-5 py-2.5 font-semibold">Contractor</th>
+                  <th className="px-5 py-2.5 font-semibold">Working at</th>
+                  <th className="px-5 py-2.5 text-right font-semibold">Due</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {d.contractors.filter((c) => c.status !== "inactive").map((c) => {
+                  const jobs = d.cjobs.filter((j) => j.contractor_id === c.id);
+                  const live = jobs.filter((j) => j.status !== "done" && siteOf[j.site_id]?.status !== "completed");
+                  const due = ledger(jobs, d.clogs, d.cpay.filter((p) => p.contractor_id === c.id)).due;
+                  return (
+                    <tr key={c.id} className="align-top hover:bg-muted/40">
+                      <td className="px-5 py-3">
+                        <Link to="/contractors/$contractorId" params={{ contractorId: c.id }} className="text-[14px] font-semibold hover:underline">{c.name}</Link>
+                        <p className="mt-0.5 text-[12px] text-muted-foreground">{[c.trade, c.phone].filter(Boolean).join(" · ")}</p>
+                      </td>
+                      <td className="px-5 py-3">
+                        {live.length ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {live.map((j) => (
+                              <Link key={j.id} to="/sites/$siteId" params={{ siteId: j.site_id }} className="rounded-full bg-card px-3 py-1.5 text-[12.5px] ring-1 ring-inset ring-border hover:bg-muted">
+                                <span className="font-medium">{j.site_name}</span> <span className="text-muted-foreground">· {rateText(j)}</span>
+                              </Link>
+                            ))}
+                          </div>
+                        ) : <span className="text-[13px] text-muted-foreground">Free</span>}
+                      </td>
+                      <td className={`num px-5 py-3 text-right text-[13px] font-semibold ${due > 0 ? "text-clay" : ""}`}>{inr(due)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </TableCard>
+      </div>
       <AssignDialog open={!!assign} onOpenChange={(v) => !v && setAssign(null)} staffMember={assign?.id ? assign : null} sites={d.sites} staff={d.staff} current={d.team} onSaved={d.reload} />
     </>
   );

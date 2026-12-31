@@ -8,12 +8,13 @@ import { PartiesRoute, SuppliersRoute } from "@/routes/directory";
 import { InvoicesRoute, NewInvoiceRoute, InvoiceDetailRoute } from "@/routes/invoices";
 import { StockRoute, EwayRoute, ExpensesRoute } from "@/routes/operations";
 import { SitesRoute, SiteDetailRoute, TeamBoardRoute } from "@/routes/sites";
+import { ContractorsRoute, ContractorProfileRoute } from "@/routes/contractors";
 import { StaffRoute, StaffProfileRoute, AttendanceRoute, PayrollRoute } from "@/routes/people";
 
 const routeTree = rootRoute.addChildren([
   shellRoute.addChildren([
     DashboardRoute, PartiesRoute, SuppliersRoute, InvoicesRoute, NewInvoiceRoute, InvoiceDetailRoute,
-    StockRoute, EwayRoute, ExpensesRoute, SitesRoute, SiteDetailRoute, TeamBoardRoute, StaffRoute, StaffProfileRoute, AttendanceRoute, PayrollRoute,
+    StockRoute, EwayRoute, ExpensesRoute, SitesRoute, SiteDetailRoute, TeamBoardRoute, ContractorsRoute, ContractorProfileRoute, StaffRoute, StaffProfileRoute, AttendanceRoute, PayrollRoute,
   ]),
 ]);
 

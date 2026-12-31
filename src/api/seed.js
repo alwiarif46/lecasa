@@ -116,7 +116,8 @@ export function seedData() {
     StockMovement: [], EWayBill: [], Staff: staff, Attendance: attendance, Payroll: payroll,
     StaffPayment: staffPayments, ExpenseCategory: categories, Expense: expenses,
   };
-  return { ...base, ...seedSites(base) };
+  const withSites = { ...base, ...seedSites(base) };
+  return { ...withSites, ...seedContractors(withSites) };
 }
 
 // Sample sites, built from whatever parties and staff exist.
@@ -164,4 +165,50 @@ export function seedSites(data) {
     r({ site_id: c.id, title: "Client sign-off on frame colour", type: "approval", due_date: shift(0), done: false }),
   ];
   return { Site: sites, SiteAssignment: team, SiteUpdate: updates, SiteIssue: issues, SitePending: pending };
+}
+
+// Sample outside contractors with one job of each pay type.
+export function seedContractors(data) {
+  let k = 0;
+  const today = todayISO();
+  const shift = (days) => {
+    const d = new Date(`${today}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+  };
+  const r = (row, date = today) => {
+    k += 1;
+    const stamp = `${date}T11:${pad(k % 60)}:00.000Z`;
+    return { id: `con-seed${k}`, created_date: stamp, updated_date: stamp, created_by_id: "local-owner", ...row };
+  };
+  const sites = data.Site || [];
+  const site = (i) => sites[i] || {};
+  const contractors = [
+    r({ name: "Rafiq Dar", firm: "Dar Fitting Crew", trade: "Fitter", phone: "70060 55511", team_size: 3, default_basis: "sqft", default_rate: 18, status: "active" }),
+    r({ name: "Mohan Lal", trade: "Sealant / silicone", phone: "70060 55512", team_size: 1, default_basis: "day", default_rate: 900, status: "active" }),
+    r({ name: "Gulzar Transport", trade: "Transport", phone: "70060 55513", default_basis: "fixed", default_rate: 6000, status: "active" }),
+  ];
+  const [rafiq, mohan, gulzar] = contractors;
+  const job = (c, s, basis, rate, planned_qty, scope, start) =>
+    s.id && r({ contractor_id: c.id, contractor_name: c.name, site_id: s.id, site_name: s.name, basis, rate, planned_qty, scope, start_date: start, status: "active" }, start);
+  const jobs = [
+    job(rafiq, site(0), "sqft", 18, 2400, "Fix frames and glass, floors 3 to 6", shift(-10)),
+    job(mohan, site(0), "day", 900, 6, "Silicone sealing all floors", shift(-4)),
+    job(gulzar, site(2), "fixed", 6000, 0, "Deliver frames Surat showroom, 2 trips", shift(-6)),
+  ].filter(Boolean);
+  const [j1, j2, j3] = jobs;
+  const log = (j, date, q, note) =>
+    j && r({ job_id: j.id, contractor_id: j.contractor_id, contractor_name: j.contractor_name, site_id: j.site_id, site_name: j.site_name, date, days: j.basis === "day" ? q : 0, sqft: j.basis === "sqft" ? q : 0, percent: j.basis === "fixed" ? q : 0, amount: Math.round(j.basis === "fixed" ? (j.rate * q) / 100 : q * j.rate), workers: 0, note }, date);
+  const logs = [
+    log(j1, shift(-8), 320, "Floor 3 east side"),
+    log(j1, shift(-5), 410, "Floor 3 west, floor 4 east"),
+    log(j1, shift(-2), 280, "Floor 4 west"),
+    log(j2, shift(-3), 1, "Floor 1"),
+    log(j2, shift(-2), 1, "Floor 2"),
+    log(j2, shift(-1), 0.5, "Floor 3, half day rain"),
+    log(j3, shift(-5), 50, "Trip 1 delivered"),
+  ].filter(Boolean);
+  const pay = (c, j, amount, date, type) => r({ contractor_id: c.id, contractor_name: c.name, job_id: j?.id || "", site_id: j?.site_id || "", site_name: j?.site_name || "", amount, date, mode: "cash", type }, date);
+  const payments = [pay(rafiq, j1, 10000, shift(-6), "advance"), pay(gulzar, j3, 3000, shift(-5), "payment")];
+  return { Contractor: contractors, ContractorJob: jobs, ContractorLog: logs, ContractorPayment: payments };
 }

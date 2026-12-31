@@ -8,7 +8,9 @@ Operations app for a UPVC doors and windows factory: parties, suppliers, GST inv
 - **Site page**: stage, daily updates with photos, issues (priority, blocking, who fixes it), pending items with owner and due date, team, and one timeline.
 - **Team board** (`#/team`): who works at which site and how many open items each person owns.
 
-Health rules live in `src/lib/sites.js`. A site needs attention when an item is overdue, a high issue is open, the target date has passed, no update came in for 2 days, or no one is assigned.
+- **Contractors** (`#/contractors`): outside crews hired per site, paid by the day (days × rate), per sqft (sqft × rate) or a fixed amount (earned as % finished). Each contractor has jobs, a work log, payments and a balance due. Contractors show on the site page, the team board and the site timeline.
+
+Pay rules for contractors live in `src/lib/contractors.js`. Health rules live in `src/lib/sites.js`. A site needs attention when an item is overdue, a high issue is open, the target date has passed, no update came in for 2 days, or no one is assigned.
 
 ## Run
 
