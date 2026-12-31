@@ -83,8 +83,20 @@ function SitesPage() {
   const needing = active.filter((s) => s.health.key !== "on_track").length;
   const overdueCount = d.pending.filter((p) => isOverdue(p, d.today) && active.some((s) => s.id === p.site_id)).length;
 
+  const show = (f) => {
+    setFilter(f);
+    setSearch("");
+    requestAnimationFrame(() => document.getElementById("site-list")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
+  const matchFilter = (s) => {
+    if (filter === "all") return true;
+    if (filter === "attention") return s.status === "active" && s.health.key !== "on_track";
+    if (filter === "blocked") return s.status === "active" && s.health.key === "blocked";
+    if (filter === "overdue") return s.status === "active" && s.pending.some((p) => isOverdue(p, d.today));
+    return s.status === filter;
+  };
   const shown = d.sites
-    .filter((s) => filter === "all" || (filter === "attention" ? s.status === "active" && s.health.key !== "on_track" : s.status === filter))
+    .filter(matchFilter)
     .filter((s) => {
       const q = search.trim().toLowerCase();
       return !q || [s.name, s.party_name, s.city, ...s.team.map((t) => t.staff_name)].filter(Boolean).join(" ").toLowerCase().includes(q);
@@ -105,10 +117,10 @@ function SitesPage() {
         }
       />
       <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
-        <StatCard label="Active sites" value={active.length} hint={`${d.team.length} people assigned`} icon={MapPin} />
-        <StatCard label="Need attention" value={needing} hint="Overdue, silent, unassigned or issues" icon={AlertTriangle} tone={needing ? "clay" : undefined} />
-        <StatCard label="Blocked" value={blocked} hint="Work stopped by an issue" icon={Flag} tone={blocked ? "clay" : undefined} />
-        <StatCard label="Overdue items" value={overdueCount} hint="Pending items past due date" icon={Clock} tone={overdueCount ? "clay" : undefined} />
+        <StatCard label="Active sites" value={active.length} hint={`${d.team.length} people assigned`} icon={MapPin} onClick={() => show("active")} active={filter === "active"} />
+        <StatCard label="Need attention" value={needing} hint="Overdue, silent, unassigned or issues" icon={AlertTriangle} tone={needing ? "clay" : undefined} onClick={() => show("attention")} active={filter === "attention"} />
+        <StatCard label="Blocked" value={blocked} hint="Work stopped by an issue" icon={Flag} tone={blocked ? "clay" : undefined} onClick={() => show("blocked")} active={filter === "blocked"} />
+        <StatCard label="Overdue items" value={overdueCount} hint="Sites with pending items past due date" icon={Clock} tone={overdueCount ? "clay" : undefined} onClick={() => show("overdue")} active={filter === "overdue"} />
       </div>
 
       <div className="panel mt-6 overflow-hidden">
@@ -140,10 +152,12 @@ function SitesPage() {
         {attention.length > 10 ? <p className="border-t border-border px-5 py-2.5 text-[12px] text-muted-foreground">{attention.length - 10} more on the site pages.</p> : null}
       </div>
 
-      <div className="mb-4 mt-8 flex flex-wrap items-center gap-2">
+      <div id="site-list" className="mb-4 mt-8 flex scroll-mt-20 flex-wrap items-center gap-2">
         {[
           ["active", "Active"],
           ["attention", "Needs attention"],
+          ["blocked", "Blocked"],
+          ["overdue", "Overdue items"],
           ["on_hold", "On hold"],
           ["completed", "Completed"],
           ["all", "All"],

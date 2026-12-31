@@ -68,15 +68,26 @@ export function PageHeader({ eyebrow, title, description, actions }) {
   );
 }
 
-export function StatCard({ label, value, hint, icon: Icon, tone }) {
+export function StatCard({ label, value, hint, icon: Icon, tone, onClick, active }) {
+  const Tag = onClick ? "button" : "div";
   return (
-    <div className={cn("panel p-5", tone === "clay" && "border-clay/30 bg-clay/[0.06]")}>
+    <Tag
+      type={onClick ? "button" : undefined}
+      onClick={onClick}
+      aria-pressed={onClick ? !!active : undefined}
+      className={cn(
+        "panel block w-full p-5 text-left",
+        tone === "clay" && "border-clay/30 bg-clay/[0.06]",
+        onClick && "cursor-pointer transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        active && "ring-2 ring-clay"
+      )}
+    >
       <div className="flex items-center justify-between gap-3">
         <p className="eyebrow">{label}</p>
         {Icon ? <Icon className={cn("h-4 w-4", tone === "clay" ? "text-clay" : "text-muted-foreground")} strokeWidth={1.7} /> : null}
       </div>
       <p className={cn("num mt-3 font-display text-[30px] leading-none", tone === "clay" && "text-clay")}>{value}</p>
       {hint ? <p className="mt-2 text-[12px] text-muted-foreground">{hint}</p> : null}
-    </div>
+    </Tag>
   );
 }
