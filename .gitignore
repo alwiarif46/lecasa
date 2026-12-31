@@ -3,3 +3,4 @@ dist/
 .b64/
 .vite/
 *.log
+.pglite

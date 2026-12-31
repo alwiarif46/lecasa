@@ -1,0 +1,737 @@
+// Business operations with the same rules as the app. Used by the MCP server (owner rights).
+import { entities as E, entityCounts } from "./store.js";
+import { computeTotals, lineAmount, nextInvoiceNumber } from "../src/lib/invoice.js";
+import { attendanceSummary, monthlyEarning } from "../src/lib/payroll.js";
+import { STAGES, PRIORITIES, PENDING_TYPES, SITE_ROLES, daysBetween, isOpenIssue, isOverdue, siteHealth } from "../src/lib/sites.js";
+import { PAY_BASIS, jobProgress, ledger, logAmount, rateText } from "../src/lib/contractors.js";
+import { dayStatus, distanceM, parseLocation, DEFAULT_RADIUS, DEFAULT_START } from "../src/lib/geo.js";
+import { ROLES, hashPin, normalizePhone, validPin } from "../src/lib/auth.js";
+import { currentMonth, todayISO } from "../src/lib/format.js";
+
+const ALL = { limit: 10000 };
+const n = (v) => Number(v) || 0;
+const r2 = (v) => Math.round(n(v) * 100) / 100;
+export class OpError extends Error {}
+const fail = (msg) => {
+  throw new OpError(msg);
+};
+const oneOf = (list, v, what) => {
+  if (v == null || v === "") return undefined;
+  const hit = list.find((x) => x.value === v || x.label.toLowerCase() === String(v).toLowerCase());
+  if (!hit) fail(`${what} must be one of: ${list.map((x) => x.value).join(", ")}`);
+  return hit.value;
+};
+const monthOk = (m) => (/^\d{4}-\d{2}$/.test(m || "") ? m : fail("Month must look like 2026-12"));
+const dateOk = (d, what = "date") => {
+  if (!d) return todayISO();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) fail(`${what} must look like 2026-12-31`);
+  return d;
+};
+const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+
+/** Find one record by id or name (case-insensitive, then partial). Errors list the choices. */
+export async function resolve(entity, ref, { field = "name", label = entity, filter = {} } = {}) {
+  if (ref == null || ref === "") fail(`Say which ${label}`);
+  if (typeof ref === "object" && ref.id) ref = ref.id;
+  const s = String(ref).trim();
+  try {
+    return await E[entity].get(s);
+  } catch {
+    /* not an id */
+  }
+  const rows = await E[entity].filter(filter, ALL);
+  const low = s.toLowerCase();
+  const exact = rows.filter((r) => String(r[field] || "").toLowerCase() === low);
+  if (exact.length === 1) return exact[0];
+  const part = exact.length ? exact : rows.filter((r) => String(r[field] || "").toLowerCase().includes(low));
+  if (part.length === 1) return part[0];
+  if (!part.length) fail(`No ${label} matches "${s}".`);
+  fail(`"${s}" matches ${part.length} ${label} records: ${part.slice(0, 10).map((r) => `${r[field]} (id ${r.id})`).join("; ")}. Use the id.`);
+}
+const person = async (ref) => resolve("Staff", ref, { label: "staff member" });
+
+/* ---------- Overview ---------- */
+
+export async function overview() {
+  const today = todayISO();
+  const month = currentMonth();
+  const [inv, products, staff, att, sites, pending, issues] = await Promise.all([
+    E.Invoice.filter({}, ALL), E.Product.filter({}, ALL), E.Staff.filter({}, ALL), E.Attendance.filter({ date: today }, ALL),
+    E.Site.filter({}, ALL), E.SitePending.filter({ done: false }, ALL), E.SiteIssue.filter({}, ALL),
+  ]);
+  const live = inv.filter((i) => i.status !== "cancelled");
+  const due = live.filter((i) => i.status !== "paid");
+  const attention = await attentionList();
+  const field = await fieldStatus();
+  const bal = await contractorBalances();
+  return {
+    today,
+    sales_this_month: live.filter((i) => String(i.invoice_date).startsWith(month)).reduce((s, i) => s + n(i.total), 0),
+    invoices_this_month: live.filter((i) => String(i.invoice_date).startsWith(month)).length,
+    receivable: due.reduce((s, i) => s + n(i.total) - n(i.paid_amount), 0),
+    overdue_invoices: due.filter((i) => i.due_date && i.due_date < today).map((i) => ({ number: i.invoice_number, party: i.party_name, balance: n(i.total) - n(i.paid_amount), due_date: i.due_date })),
+    low_stock: products.filter((p) => p.status !== "inactive" && n(p.stock_qty) <= n(p.min_stock)).map((p) => ({ name: p.name, stock: n(p.stock_qty), min: n(p.min_stock), unit: p.unit })),
+    staff_active: staff.filter((s) => s.status !== "inactive").length,
+    attendance_marked_today: att.length,
+    sites_active: sites.filter((s) => s.status === "active").length,
+    open_issues: issues.filter(isOpenIssue).length,
+    overdue_pending: pending.filter((p) => isOverdue(p, today)).length,
+    needs_attention: attention.slice(0, 15),
+    field_today: field.counts,
+    contractor_due_total: bal.reduce((s, b) => s + Math.max(0, b.due), 0),
+  };
+}
+
+/* ---------- Parties ---------- */
+
+export async function upsertParty(input) {
+  const { id, ...f } = input;
+  const data = clean({ ...f, credit_limit: f.credit_limit != null ? n(f.credit_limit) : undefined, opening_balance: f.opening_balance != null ? n(f.opening_balance) : undefined });
+  if (id) return E.Party.update((await resolve("Party", id, { label: "party" })).id, data);
+  if (!String(f.name || "").trim()) fail("Party name is required");
+  const dup = (await E.Party.filter({}, ALL)).find((p) => p.name.toLowerCase() === f.name.trim().toLowerCase() || (f.gstin && p.gstin === f.gstin));
+  if (dup) fail(`Party already exists: ${dup.name} (id ${dup.id}). Pass its id to update it.`);
+  return E.Party.create({ status: "active", ...data, name: f.name.trim() });
+}
+
+export async function partyStatement(ref) {
+  const party = await resolve("Party", ref, { label: "party" });
+  const invoices = (await E.Invoice.filter({ party_id: party.id }, { ...ALL, sort: "invoice_date" })).filter((i) => i.status !== "cancelled");
+  const payments = await E.Payment.filter({ party_name: party.name }, { ...ALL, sort: "date" });
+  const billed = invoices.reduce((s, i) => s + n(i.total), 0);
+  const paid = invoices.reduce((s, i) => s + n(i.paid_amount), 0);
+  return { party, billed, paid, opening_balance: n(party.opening_balance), balance: n(party.opening_balance) + billed - paid, invoices: invoices.map(invSummary), payments };
+}
+
+/* ---------- Products and stock ---------- */
+
+export async function upsertProduct(input) {
+  const { id, ...f } = input;
+  const nums = ["gst_rate", "purchase_price", "selling_price", "stock_qty", "min_stock"];
+  const data = clean(Object.fromEntries(Object.entries(f).map(([k, v]) => [k, nums.includes(k) && v != null ? n(v) : v])));
+  if (id) {
+    const p = await resolve("Product", id, { label: "product" });
+    if ("stock_qty" in data) fail("Change stock with adjust_stock, so the stock register stays correct.");
+    return E.Product.update(p.id, data);
+  }
+  if (!String(f.name || "").trim()) fail("Product name is required");
+  const created = await E.Product.create({ category: "Other", unit: "pcs", gst_rate: 18, status: "active", min_stock: 0, ...data, stock_qty: 0 });
+  if (n(f.stock_qty)) await adjustStock({ product: created.id, type: "adjustment", quantity: n(f.stock_qty), reference: "Opening stock" });
+  return E.Product.get(created.id);
+}
+
+export async function adjustStock({ product, type, quantity, reference = "", party_name = "", date, notes = "" }) {
+  const p = await resolve("Product", product, { label: "product" });
+  if (!["in", "out", "adjustment"].includes(type)) fail("type must be in, out or adjustment");
+  const qty = n(quantity);
+  if (type === "adjustment" ? qty < 0 : qty <= 0) fail("Enter a valid quantity");
+  const cur = n(p.stock_qty);
+  const next = type === "in" ? cur + qty : type === "out" ? cur - qty : qty;
+  await E.StockMovement.create({ product_id: p.id, product_name: p.name, type, quantity: qty, unit: p.unit || "", reference, party_name, date: dateOk(date), notes });
+  await E.Product.update(p.id, { stock_qty: r2(next) });
+  return { product: p.name, before: cur, after: r2(next), unit: p.unit };
+}
+
+/* ---------- Invoices ---------- */
+
+const invSummary = (i) => ({ id: i.id, number: i.invoice_number, date: i.invoice_date, due_date: i.due_date, party: i.party_name, total: n(i.total), paid: n(i.paid_amount), balance: i.status === "cancelled" ? 0 : n(i.total) - n(i.paid_amount), status: i.status });
+
+export async function createInvoice(input) {
+  const { party, invoice_date, due_date, items = [], discount = 0, tax_mode, place_of_supply, notes = "", invoice_number, affect_stock = true, paid_amount = 0, payment_mode = "bank", payment_reference = "" } = input;
+  const date = dateOk(invoice_date, "invoice_date");
+  const p = party ? await resolve("Party", party, { label: "party" }) : null;
+  if (!items.length) fail("Add at least one item");
+  const products = await E.Product.filter({}, ALL);
+  const lines = [];
+  for (const [i, it] of items.entries()) {
+    let prod = null;
+    if (it.product) {
+      prod = products.find((x) => x.id === it.product) || products.find((x) => x.name.toLowerCase() === String(it.product).toLowerCase()) || null;
+      if (!prod) {
+        const part = products.filter((x) => x.name.toLowerCase().includes(String(it.product).toLowerCase()));
+        if (part.length === 1) prod = part[0];
+        else fail(`Item ${i + 1}: product "${it.product}" ${part.length ? `matches ${part.map((x) => x.name).join(", ")}` : "not found"}. Use a product id, or give description without product.`);
+      }
+    }
+    const qty = n(it.qty);
+    const rate = it.rate != null ? n(it.rate) : n(prod?.selling_price);
+    if (qty <= 0 || rate <= 0) fail(`Item ${i + 1}: quantity and rate must be above zero`);
+    lines.push({
+      product_id: prod?.id || "", description: it.description || prod?.name || fail(`Item ${i + 1}: give a product or a description`),
+      hsn_code: it.hsn_code ?? prod?.hsn_code ?? "", qty, unit: it.unit || prod?.unit || "pcs", rate,
+      gst_rate: it.gst_rate != null ? n(it.gst_rate) : n(prod?.gst_rate ?? 18),
+    });
+  }
+  const mode = tax_mode || (p?.state && place_of_supply && p.state !== place_of_supply ? "inter" : "intra");
+  if (!["intra", "inter"].includes(mode)) fail("tax_mode must be intra (CGST+SGST) or inter (IGST)");
+  const t = computeTotals(lines, discount, mode);
+  const all = await E.Invoice.filter({}, ALL);
+  let number = invoice_number ? String(invoice_number).trim() : nextInvoiceNumber(all.map((x) => x.invoice_number), new Date(`${date}T12:00:00`));
+  if (all.some((x) => x.invoice_number === number)) fail(`Invoice number ${number} already exists`);
+  const paid = Math.min(n(paid_amount), t.total);
+  const inv = await E.Invoice.create({
+    invoice_number: number, party_id: p?.id || "", party_name: p?.name || "Walk-in customer", party_gstin: p?.gstin || "",
+    party_address: [p?.billing_address, p?.city, p?.state, p?.pincode].filter(Boolean).join(", "),
+    invoice_date: date, due_date: due_date ? dateOk(due_date, "due_date") : date, place_of_supply: place_of_supply || p?.state || "", tax_mode: mode,
+    items: lines.map((l) => ({ ...l, amount: lineAmount(l) })),
+    subtotal: t.subtotal, discount: n(discount), taxable_value: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: t.igst, total: t.total,
+    paid_amount: paid, status: paid >= t.total - 0.5 ? "paid" : paid > 0 ? "partial" : "unpaid", notes,
+  });
+  if (paid > 0) await E.Payment.create({ invoice_id: inv.id, invoice_number: number, party_name: inv.party_name, amount: paid, date, mode: payment_mode, reference: payment_reference });
+  const stock = [];
+  if (affect_stock) {
+    const grouped = {};
+    lines.filter((l) => l.product_id).forEach((l) => {
+      grouped[l.product_id] ||= { qty: 0, unit: l.unit };
+      grouped[l.product_id].qty += l.qty;
+    });
+    for (const [pid, g] of Object.entries(grouped)) {
+      const prod = await E.Product.get(pid);
+      await E.Product.update(pid, { stock_qty: r2(n(prod.stock_qty) - g.qty) });
+      await E.StockMovement.create({ product_id: pid, product_name: prod.name, type: "out", quantity: g.qty, unit: g.unit, reference: number, party_name: inv.party_name, date });
+      stock.push({ product: prod.name, out: g.qty, left: r2(n(prod.stock_qty) - g.qty) });
+    }
+  }
+  return { invoice: invSummary(inv), taxes: { subtotal: t.subtotal, taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: t.igst }, stock_updated: stock };
+}
+
+const findInvoice = (ref) => resolve("Invoice", ref, { field: "invoice_number", label: "invoice" });
+
+export async function cancelInvoice(ref) {
+  const inv = await findInvoice(ref);
+  if (inv.status === "cancelled") return { already: true, invoice: invSummary(inv) };
+  await E.Invoice.update(inv.id, { status: "cancelled" });
+  const returned = [];
+  const grouped = {};
+  (inv.items || []).filter((l) => l.product_id).forEach((l) => {
+    grouped[l.product_id] ||= { qty: 0, unit: l.unit };
+    grouped[l.product_id].qty += n(l.qty);
+  });
+  const moved = await E.StockMovement.filter({ reference: inv.invoice_number }, ALL);
+  if (moved.length) {
+    for (const [pid, g] of Object.entries(grouped)) {
+      const prod = await E.Product.get(pid).catch(() => null);
+      if (!prod) continue;
+      await E.Product.update(pid, { stock_qty: r2(n(prod.stock_qty) + g.qty) });
+      await E.StockMovement.create({ product_id: pid, product_name: prod.name, type: "in", quantity: g.qty, unit: g.unit, reference: `${inv.invoice_number} cancelled`, party_name: inv.party_name, date: todayISO() });
+      returned.push({ product: prod.name, returned: g.qty });
+    }
+  }
+  const notes = [];
+  if (!moved.length) notes.push("This invoice never took stock out, so nothing was returned.");
+  if (n(inv.paid_amount) > 0) notes.push(`₹${n(inv.paid_amount)} was received on this invoice. Refund it or adjust it against another invoice.`);
+  return { invoice: invSummary({ ...inv, status: "cancelled" }), stock_returned: returned, notes };
+}
+
+export async function recordPayment({ invoice, amount, date, mode = "bank", reference = "", notes = "" }) {
+  const inv = await findInvoice(invoice);
+  if (inv.status === "cancelled") fail("That invoice is cancelled");
+  const v = n(amount);
+  if (v <= 0) fail("Amount must be above zero");
+  const balance = n(inv.total) - n(inv.paid_amount);
+  if (v > balance + 0.5) fail(`Amount ${v} is more than the balance ${balance} on ${inv.invoice_number}`);
+  await E.Payment.create({ invoice_id: inv.id, invoice_number: inv.invoice_number, party_name: inv.party_name, amount: v, date: dateOk(date), mode, reference, notes });
+  const paid = n(inv.paid_amount) + v;
+  const upd = await E.Invoice.update(inv.id, { paid_amount: paid, status: paid >= n(inv.total) - 0.5 ? "paid" : "partial" });
+  return invSummary(upd);
+}
+
+export async function listInvoices({ status, party, from, to, limit = 50 } = {}) {
+  const q = {};
+  if (status && status !== "due") q.status = status;
+  if (from || to) q.invoice_date = clean({ $gte: from, $lte: to });
+  if (party) q.party_id = (await resolve("Party", party, { label: "party" })).id;
+  let rows = await E.Invoice.filter(q, { sort: "-invoice_date", limit: 10000 });
+  if (status === "due") rows = rows.filter((i) => i.status === "unpaid" || i.status === "partial");
+  const list = rows.map(invSummary);
+  return { count: list.length, total: list.reduce((s, i) => s + (i.status === "cancelled" ? 0 : i.total), 0), balance: list.reduce((s, i) => s + i.balance, 0), invoices: list.slice(0, limit) };
+}
+
+export async function getInvoice(ref) {
+  const inv = await findInvoice(ref);
+  const payments = await E.Payment.filter({ invoice_id: inv.id }, { ...ALL, sort: "date" });
+  return { ...inv, payments };
+}
+
+/* ---------- Staff, attendance, payroll ---------- */
+
+export async function upsertStaff(input) {
+  const { id, ...f } = input;
+  const data = clean({ ...f, monthly_salary: f.monthly_salary != null ? n(f.monthly_salary) : undefined, daily_wage: f.daily_wage != null ? n(f.daily_wage) : undefined });
+  if (id) return E.Staff.update((await person(id)).id, data);
+  if (!String(f.name || "").trim()) fail("Name is required");
+  if (!n(f.monthly_salary) && !n(f.daily_wage)) fail("Give monthly_salary or daily_wage");
+  return E.Staff.create({ employment_type: n(f.monthly_salary) ? "full_time" : "contract", status: "active", monthly_salary: 0, daily_wage: 0, ...data, name: f.name.trim() });
+}
+
+const ATT = ["present", "absent", "half_day", "leave"];
+export async function markAttendance({ date, entries = [], overwrite = true }) {
+  const d = dateOk(date);
+  if (!entries.length) fail("Give at least one entry");
+  const existing = await E.Attendance.filter({ date: d }, ALL);
+  const out = [];
+  for (const e of entries) {
+    const s = await person(e.staff);
+    const status = String(e.status || "present").toLowerCase().replace(/\s+/g, "_").replace("half", "half_day").replace("half_day_day", "half_day");
+    if (!ATT.includes(status)) fail(`Status for ${s.name} must be one of ${ATT.join(", ")}`);
+    const row = clean({ status, check_in: e.check_in, check_out: e.check_out, overtime_hours: e.overtime_hours != null ? n(e.overtime_hours) : undefined, notes: e.notes });
+    const ex = existing.find((a) => a.staff_id === s.id);
+    if (ex && !overwrite) {
+      out.push({ staff: s.name, kept: ex.status });
+      continue;
+    }
+    if (ex) await E.Attendance.update(ex.id, row);
+    else await E.Attendance.create({ staff_id: s.id, staff_name: s.name, date: d, overtime_hours: 0, ...row });
+    out.push({ staff: s.name, status, [ex ? "updated" : "created"]: true });
+  }
+  return { date: d, results: out };
+}
+
+export async function attendanceReport({ month, staff } = {}) {
+  const m = monthOk(month || currentMonth());
+  const people = staff ? [await person(staff)] : (await E.Staff.filter({}, ALL)).filter((s) => s.status !== "inactive");
+  const rows = await E.Attendance.filter({ date: { $gte: `${m}-01`, $lte: `${m}-31` } }, ALL);
+  return people.map((s) => {
+    const mine = rows.filter((r) => r.staff_id === s.id);
+    return { staff: s.name, id: s.id, ...attendanceSummary(mine, m, s), earned_so_far: monthlyEarning(s, mine, m), not_marked_days: mine.length ? undefined : "none marked" };
+  });
+}
+
+export async function payroll({ month, generate = false }) {
+  const m = monthOk(month);
+  const staff = (await E.Staff.filter({}, ALL)).filter((s) => s.status !== "inactive");
+  const existing = await E.Payroll.filter({ month: m }, ALL);
+  const rows = [];
+  for (const s of staff) {
+    const att = await E.Attendance.filter({ staff_id: s.id, date: { $gte: `${m}-01`, $lte: `${m}-31` } }, ALL);
+    const adv = (await E.StaffPayment.filter({ staff_id: s.id, month: m, type: "advance" }, ALL)).reduce((t, p) => t + n(p.amount), 0);
+    const sum = attendanceSummary(att, m, s);
+    const basic = monthlyEarning(s, att, m);
+    const ex = existing.find((p) => p.staff_id === s.id);
+    const rec = { staff_id: s.id, staff_name: s.name, month: m, days_present: sum.days, days_payable: sum.payable, basic, allowances: 0, overtime_amount: 0, deductions: 0, advance: adv, net_pay: Math.max(0, basic - adv), status: "draft" };
+    if (generate && !ex) await E.Payroll.create(rec);
+    rows.push(ex ? { ...ex, existing: true } : { ...rec, created: !!generate });
+  }
+  return { month: m, total_net: rows.reduce((t, r) => t + n(r.net_pay), 0), rows };
+}
+
+export async function markPayrollPaid({ month, staff, paid_date }) {
+  const m = monthOk(month);
+  const s = await person(staff);
+  const [rec] = await E.Payroll.filter({ month: m, staff_id: s.id }, { limit: 1 });
+  if (!rec) fail(`No payroll for ${s.name} in ${m}. Run payroll with generate first.`);
+  return E.Payroll.update(rec.id, { status: "paid", paid_date: dateOk(paid_date) });
+}
+
+export async function staffPayment({ staff, amount, type = "salary", date, mode = "cash", month, reference = "", notes = "" }) {
+  const s = await person(staff);
+  if (n(amount) <= 0) fail("Amount must be above zero");
+  if (!["salary", "advance", "bonus", "other"].includes(type)) fail("type must be salary, advance, bonus or other");
+  const d = dateOk(date);
+  return E.StaffPayment.create({ staff_id: s.id, staff_name: s.name, amount: n(amount), type, date: d, mode, month: month ? monthOk(month) : d.slice(0, 7), reference, notes });
+}
+
+/* ---------- Expenses ---------- */
+
+export async function addExpenses({ rows = [] }) {
+  if (!rows.length) fail("Give at least one expense");
+  const cats = await E.ExpenseCategory.filter({}, ALL);
+  const out = [];
+  for (const [i, r] of rows.entries()) {
+    if (n(r.amount) <= 0) fail(`Row ${i + 1}: amount must be above zero`);
+    const name = String(r.category || "Other").trim();
+    let c = cats.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    if (!c) {
+      c = await E.ExpenseCategory.create({ name, status: "active" });
+      cats.push(c);
+    }
+    out.push(await E.Expense.create({ date: dateOk(r.date), description: String(r.description || name), category_id: c.id, category_name: c.name, amount: n(r.amount), paid_to: r.paid_to || "", mode: r.mode || "cash", reference: r.reference || "", notes: r.notes || "" }));
+  }
+  return { added: out.length, total: out.reduce((s, e) => s + e.amount, 0), ids: out.map((e) => e.id) };
+}
+
+export async function expenseSummary({ from, to }) {
+  const rows = await E.Expense.filter({ date: clean({ $gte: from, $lte: to }) }, { ...ALL, sort: "date" });
+  const by = {};
+  rows.forEach((e) => (by[e.category_name || "Other"] = (by[e.category_name || "Other"] || 0) + n(e.amount)));
+  return { from, to, total: rows.reduce((s, e) => s + n(e.amount), 0), by_category: by, count: rows.length, rows: rows.slice(0, 200) };
+}
+
+/* ---------- Sites ---------- */
+
+async function siteData() {
+  const [sites, team, updates, issues, pending, jobs, logs] = await Promise.all([
+    E.Site.filter({}, { ...ALL, sort: "name" }), E.SiteAssignment.filter({ active: true }, ALL), E.SiteUpdate.filter({}, { ...ALL, sort: "-date" }),
+    E.SiteIssue.filter({}, ALL), E.SitePending.filter({}, ALL), E.ContractorJob.filter({}, ALL), E.ContractorLog.filter({}, { ...ALL, sort: "-date" }),
+  ]);
+  const today = todayISO();
+  const by = (rows, id) => rows.filter((r) => r.site_id === id);
+  return {
+    today, logs,
+    sites: sites.map((s) => {
+      const d = { team: by(team, s.id), updates: by(updates, s.id), issues: by(issues, s.id), pending: by(pending, s.id) };
+      const crews = by(jobs, s.id).filter((j) => j.status !== "done");
+      return { ...s, ...d, crews, jobs: by(jobs, s.id), health: siteHealth(s, { ...d, team: [...d.team, ...crews] }, today) };
+    }),
+  };
+}
+
+const findSite = (ref) => resolve("Site", ref, { label: "site" });
+
+export async function listSites({ status = "active" } = {}) {
+  const { sites } = await siteData();
+  return sites
+    .filter((s) => status === "all" || s.status === status)
+    .map((s) => ({
+      id: s.id, name: s.name, client: s.party_name, city: s.city, status: s.status, stage: s.stage, progress: n(s.progress), target_date: s.target_date,
+      health: s.health.label, reasons: s.health.reasons, last_update: s.updates[0]?.date || null,
+      team: s.team.map((t) => `${t.staff_name} (${t.role})`), contractors: s.crews.map((j) => `${j.contractor_name} (${rateText(j)})`),
+      open_issues: s.issues.filter(isOpenIssue).length, open_pending: s.pending.filter((p) => !p.done).length,
+    }));
+}
+
+export async function siteDetail(ref) {
+  const site = await findSite(ref);
+  const { sites, logs } = await siteData();
+  const s = sites.find((x) => x.id === site.id);
+  const payments = await E.ContractorPayment.filter({ site_id: s.id }, ALL);
+  const checkins = await E.SiteCheckin.filter({ site_id: s.id, date: todayISO() }, { ...ALL, sort: "at" });
+  return {
+    ...site, health: s.health,
+    team: s.team.map((t) => ({ assignment_id: t.id, staff: t.staff_name, staff_id: t.staff_id, role: t.role, since: t.from_date })),
+    contractors: s.jobs.map((j) => {
+      const p = jobProgress(j, logs);
+      const paid = payments.filter((x) => x.job_id === j.id).reduce((t, x) => t + n(x.amount), 0);
+      return { job_id: j.id, contractor: j.contractor_name, basis: j.basis, rate: rateText(j), done: p.doneLabel, earned: p.earned, paid, due: p.earned - paid, status: j.status };
+    }),
+    open_issues: s.issues.filter(isOpenIssue),
+    pending: s.pending.filter((p) => !p.done).map((p) => ({ ...p, overdue: isOverdue(p, todayISO()) })),
+    recent_updates: s.updates.slice(0, 10).map((u) => ({ date: u.date, by: u.staff_name, progress: u.progress, note: u.note, photos: (u.photos || []).length })),
+    checkins_today: checkins.map((c) => ({ person: c.person_name, kind: c.kind, time: c.time, distance_m: c.distance_m, within: c.within })),
+  };
+}
+
+export async function upsertSite(input) {
+  const { id, party, location, ...f } = input;
+  const data = clean({
+    ...f,
+    stage: oneOf(STAGES, f.stage, "stage"),
+    status: f.status ? oneOf([{ value: "active", label: "Active" }, { value: "on_hold", label: "On hold" }, { value: "completed", label: "Completed" }], f.status, "status") : undefined,
+    value: f.value != null ? n(f.value) : undefined,
+    progress: f.progress != null ? Math.min(100, Math.max(0, n(f.progress))) : undefined,
+    radius: f.radius != null ? n(f.radius) : undefined,
+    lat: f.lat != null ? n(f.lat) : undefined,
+    lng: f.lng != null ? n(f.lng) : undefined,
+  });
+  if (location) {
+    const pt = parseLocation(location);
+    if (!pt) fail("Could not read a location. Give '34.07, 74.82' or a Google Maps link with @lat,lng.");
+    Object.assign(data, pt);
+  }
+  if (party) {
+    const p = await resolve("Party", party, { label: "party" });
+    Object.assign(data, { party_id: p.id, party_name: p.name });
+  }
+  if (id) return E.Site.update((await findSite(id)).id, data);
+  if (!String(f.name || "").trim()) fail("Site name is required");
+  return E.Site.create({ stage: "survey", status: "active", progress: 0, radius: DEFAULT_RADIUS, start_time: DEFAULT_START, start_date: todayISO(), ...data, name: f.name.trim() });
+}
+
+export async function assignPeople({ site, people = [], from_date }) {
+  const s = await findSite(site);
+  if (!people.length) fail("Name at least one person");
+  const current = await E.SiteAssignment.filter({ site_id: s.id, active: true }, ALL);
+  const out = [];
+  for (const p of people) {
+    const st = await person(p.staff);
+    const role = oneOf(SITE_ROLES, p.role || "fitter", "role");
+    const ex = current.find((a) => a.staff_id === st.id);
+    if (ex) {
+      if (ex.role !== role) await E.SiteAssignment.update(ex.id, { role });
+      out.push({ staff: st.name, role, note: ex.role !== role ? "role changed" : "already on site" });
+      continue;
+    }
+    await E.SiteAssignment.create({ site_id: s.id, site_name: s.name, staff_id: st.id, staff_name: st.name, role, from_date: dateOk(from_date), active: true });
+    out.push({ staff: st.name, role, assigned: true });
+  }
+  return { site: s.name, results: out };
+}
+
+export async function removeFromSite({ site, staff }) {
+  const s = await findSite(site);
+  const st = await person(staff);
+  const rows = await E.SiteAssignment.filter({ site_id: s.id, staff_id: st.id, active: true }, ALL);
+  if (!rows.length) fail(`${st.name} is not on ${s.name}`);
+  for (const a of rows) await E.SiteAssignment.update(a.id, { active: false, to_date: todayISO() });
+  return { removed: st.name, site: s.name };
+}
+
+export async function postUpdate({ site, staff, note, progress, stage, date, photos }) {
+  const s = await findSite(site);
+  const by = staff ? await person(staff) : null;
+  if (!String(note || "").trim()) fail("Write what happened");
+  const prog = progress != null ? Math.min(100, Math.max(0, n(progress))) : n(s.progress);
+  const st = oneOf(STAGES, stage, "stage") || s.stage;
+  const d = dateOk(date);
+  const u = await E.SiteUpdate.create(clean({
+    site_id: s.id, date: d, staff_id: by?.id || "", staff_name: by?.name || "Owner", progress: prog, note: note.trim(), photos: photos || [],
+    stage_from: st !== s.stage ? s.stage : undefined, stage_to: st !== s.stage ? st : undefined,
+  }));
+  if (!s.last_update || d >= s.last_update) await E.Site.update(s.id, { progress: prog, stage: st, last_update: d });
+  return { site: s.name, update_id: u.id, progress: prog, stage: st };
+}
+
+export async function reportIssue({ site, title, details = "", priority = "medium", blocking = false, assign_to, due_date, reported_by, date }) {
+  const s = await findSite(site);
+  if (!String(title || "").trim()) fail("Describe the issue");
+  const a = assign_to ? await person(assign_to) : null;
+  return E.SiteIssue.create({
+    site_id: s.id, site_name: s.name, title: title.trim(), details, priority: oneOf(PRIORITIES, priority, "priority"), blocking: !!blocking,
+    assigned_staff_id: a?.id || "", assigned_staff_name: a?.name || "", reported_by: reported_by || "Owner", due_date: due_date ? dateOk(due_date, "due_date") : "",
+    photos: [], status: "open", reported_date: dateOk(date),
+  });
+}
+
+const findIssue = async (ref, site) => {
+  const filter = site ? { site_id: (await findSite(site)).id } : {};
+  return resolve("SiteIssue", ref, { field: "title", label: "issue", filter });
+};
+
+export async function updateIssue({ issue, site, resolve: close = false, resolution = "", resolved_by, ...patch }) {
+  const i = await findIssue(issue, site);
+  if (close) return E.SiteIssue.update(i.id, { status: "resolved", resolution, resolved_date: todayISO(), resolved_by: resolved_by || i.assigned_staff_name || "Owner" });
+  const data = clean({ ...patch, priority: oneOf(PRIORITIES, patch.priority, "priority") });
+  if (patch.assign_to) {
+    const a = await person(patch.assign_to);
+    Object.assign(data, { assigned_staff_id: a.id, assigned_staff_name: a.name });
+    delete data.assign_to;
+  }
+  return E.SiteIssue.update(i.id, data);
+}
+
+export async function addPending({ site, items = [] }) {
+  const s = await findSite(site);
+  if (!items.length) fail("Give at least one item");
+  const out = [];
+  for (const it of items) {
+    const owner = it.owner ? await person(it.owner) : null;
+    out.push(await E.SitePending.create({ site_id: s.id, site_name: s.name, title: String(it.title || fail("Each item needs a title")).trim(), type: oneOf(PENDING_TYPES, it.type || "work", "type"), owner_staff_id: owner?.id || "", owner_staff_name: owner?.name || "", due_date: it.due_date ? dateOk(it.due_date, "due_date") : "", notes: it.notes || "", done: false }));
+  }
+  return { site: s.name, added: out.map((p) => ({ id: p.id, title: p.title, due: p.due_date, owner: p.owner_staff_name })) };
+}
+
+export async function closePending({ item, site, done = true, done_by }) {
+  const filter = site ? { site_id: (await findSite(site)).id } : {};
+  const p = await resolve("SitePending", item, { field: "title", label: "pending item", filter });
+  return E.SitePending.update(p.id, done ? { done: true, done_date: todayISO(), done_by: done_by || "Owner" } : { done: false, done_date: "", done_by: "" });
+}
+
+export async function listPending({ site, overdue_only = false, owner } = {}) {
+  const q = { done: false };
+  if (site) q.site_id = (await findSite(site)).id;
+  if (owner) q.owner_staff_id = (await person(owner)).id;
+  const today = todayISO();
+  const rows = (await E.SitePending.filter(q, { ...ALL, sort: "due_date" })).map((p) => ({ id: p.id, site: p.site_name, title: p.title, type: p.type, owner: p.owner_staff_name || null, due_date: p.due_date || null, overdue: !!isOverdue(p, today), days_overdue: isOverdue(p, today) ? daysBetween(p.due_date, today) : 0 }));
+  return overdue_only ? rows.filter((r) => r.overdue) : rows;
+}
+
+export async function listIssues({ site, open_only = true } = {}) {
+  const q = site ? { site_id: (await findSite(site)).id } : {};
+  const rows = await E.SiteIssue.filter(q, { ...ALL, sort: "-reported_date" });
+  return rows.filter((i) => !open_only || isOpenIssue(i)).map((i) => ({ id: i.id, site: i.site_name, title: i.title, priority: i.priority, blocking: !!i.blocking, with: i.assigned_staff_name || null, reported: i.reported_date, due: i.due_date || null, status: i.status }));
+}
+
+export async function attentionList() {
+  const { sites, today, logs } = await siteData();
+  const checkins = await E.SiteCheckin.filter({ date: today }, ALL);
+  const out = [];
+  for (const s of sites.filter((x) => x.status === "active")) {
+    s.issues.filter(isOpenIssue).forEach((i) => {
+      const late = i.due_date && i.due_date < today;
+      if (i.blocking || i.priority === "critical" || i.priority === "high" || late) out.push({ level: i.blocking || i.priority === "critical" ? 3 : 2, site: s.name, text: `${i.blocking ? "Blocking: " : ""}${i.title}`, who: i.assigned_staff_name || "not assigned" });
+    });
+    s.pending.filter((p) => isOverdue(p, today)).forEach((p) => out.push({ level: daysBetween(p.due_date, today) > 3 ? 3 : 2, site: s.name, text: `${p.title} (${daysBetween(p.due_date, today)} days overdue)`, who: p.owner_staff_name || "no one responsible" }));
+    const last = s.updates[0]?.date;
+    const silent = last ? daysBetween(last, today) : null;
+    if (silent === null || silent >= 2) out.push({ level: 1, site: s.name, text: last ? `No update for ${silent} days` : "No update posted yet" });
+    if (!s.team.length && !s.crews.length) out.push({ level: 2, site: s.name, text: "No one assigned" });
+    const deployed = [...s.team.map((t) => ({ key: t.id, id: t.staff_id, name: t.staff_name, site: s })), ...s.crews.map((j) => ({ key: j.id, id: j.contractor_id, name: j.contractor_name, site: s }))];
+    dayStatus(deployed, checkins).forEach((r) => {
+      if (r.state === "away") out.push({ level: 3, site: s.name, text: `${r.name} checked in ${r.last.distance_m} m from the site at ${r.last.time}` });
+      if (r.state === "missing") out.push({ level: 2, site: s.name, text: `${r.name} has not checked in today` });
+    });
+    s.crews.forEach((j) => {
+      const l = logs.find((x) => x.job_id === j.id)?.date || j.start_date;
+      const gap = l ? daysBetween(l, today) : 0;
+      if (gap >= 3) out.push({ level: 1, site: s.name, text: `No work logged for ${j.contractor_name} in ${gap} days` });
+    });
+  }
+  return out.sort((a, b) => b.level - a.level).map((a) => ({ ...a, level: ["", "low", "medium", "high"][a.level] }));
+}
+
+/* ---------- Field check-ins ---------- */
+
+export async function fieldStatus({ date } = {}) {
+  const d = dateOk(date);
+  const [sites, team, jobs, checkins] = await Promise.all([E.Site.filter({ status: "active" }, ALL), E.SiteAssignment.filter({ active: true }, ALL), E.ContractorJob.filter({}, ALL), E.SiteCheckin.filter({ date: d }, { ...ALL, sort: "at" })]);
+  const siteOf = Object.fromEntries(sites.map((s) => [s.id, s]));
+  const people = [
+    ...team.filter((a) => siteOf[a.site_id]).map((a) => ({ key: a.id, id: a.staff_id, name: a.staff_name, type: "staff", role: a.role, site: siteOf[a.site_id] })),
+    ...jobs.filter((j) => j.status !== "done" && siteOf[j.site_id]).map((j) => ({ key: j.id, id: j.contractor_id, name: j.contractor_name, type: "contractor", role: "contractor", site: siteOf[j.site_id] })),
+  ];
+  const rows = dayStatus(people, checkins, { isToday: d === todayISO() }).map((r) => ({
+    person: r.name, type: r.type, site: r.site.name, status: r.state, late: !!r.late, first_in: r.firstIn?.time || null,
+    last: r.last ? `${r.last.kind} ${r.last.time}` : null, distance_m: r.last?.distance_m ?? null,
+  }));
+  const counts = rows.reduce((c, r) => ({ ...c, [r.status]: (c[r.status] || 0) + 1 }), { late: rows.filter((r) => r.late).length });
+  return { date: d, counts, rows };
+}
+
+export async function personHistory({ who, month }) {
+  const m = monthOk(month || currentMonth());
+  let id;
+  let name;
+  try {
+    const s = await person(who);
+    id = s.id;
+    name = s.name;
+  } catch {
+    const c = await resolve("Contractor", who, { label: "contractor" });
+    id = c.id;
+    name = c.name;
+  }
+  const checkins = await E.SiteCheckin.filter({ person_id: id, date: { $gte: `${m}-01`, $lte: `${m}-31` } }, { ...ALL, sort: "at" });
+  const att = await E.Attendance.filter({ staff_id: id, date: { $gte: `${m}-01`, $lte: `${m}-31` } }, { ...ALL, sort: "date" });
+  return { person: name, month: m, checkins: checkins.map((c) => ({ date: c.date, time: c.time, kind: c.kind, site: c.site_name, distance_m: c.distance_m, within: c.within })), attendance: att.map((a) => ({ date: a.date, status: a.status, in: a.check_in, out: a.check_out })) };
+}
+
+/** Owner records a check-in for someone (e.g. backfill from a paper register). */
+export async function recordCheckin({ who, site, kind = "in", date, time, lat, lng }) {
+  const s = await findSite(site);
+  let p;
+  let type = "staff";
+  try {
+    p = await person(who);
+  } catch {
+    p = await resolve("Contractor", who, { label: "contractor" });
+    type = "contractor";
+  }
+  const d = dateOk(date);
+  const t = /^\d{2}:\d{2}$/.test(time || "") ? time : fail("time must look like 09:30");
+  const pt = lat != null && lng != null ? { lat: n(lat), lng: n(lng) } : null;
+  const dist = pt && s.lat != null ? distanceM(pt, { lat: n(s.lat), lng: n(s.lng) }) : null;
+  return E.SiteCheckin.create({ person_id: p.id, person_name: p.name, person_type: type, site_id: s.id, site_name: s.name, kind, date: d, time: t, at: new Date(`${d}T${t}:00`).toISOString(), lat: pt?.lat ?? null, lng: pt?.lng ?? null, distance_m: dist, within: dist == null ? null : dist <= n(s.radius || DEFAULT_RADIUS), source: "entered by owner" });
+}
+
+/* ---------- Contractors ---------- */
+
+const findContractor = (ref) => resolve("Contractor", ref, { label: "contractor" });
+
+export async function upsertContractor(input) {
+  const { id, ...f } = input;
+  const data = clean({ ...f, default_basis: oneOf(PAY_BASIS, f.default_basis, "default_basis"), default_rate: f.default_rate != null ? n(f.default_rate) : undefined, team_size: f.team_size != null ? n(f.team_size) : undefined });
+  if (id) return E.Contractor.update((await findContractor(id)).id, data);
+  if (!String(f.name || "").trim()) fail("Name is required");
+  return E.Contractor.create({ trade: "Fitter", default_basis: "day", default_rate: 0, team_size: 0, status: "active", ...data, name: f.name.trim() });
+}
+
+export async function hireContractor({ contractor, site, basis, rate, planned_qty, scope = "", start_date }) {
+  const c = await findContractor(contractor);
+  const s = await findSite(site);
+  const b = oneOf(PAY_BASIS, basis || c.default_basis || "day", "basis");
+  const r = rate != null ? n(rate) : n(c.default_rate);
+  if (r <= 0) fail("Give the rate (per day, per sqft, or the fixed amount)");
+  const job = await E.ContractorJob.create({ contractor_id: c.id, contractor_name: c.name, site_id: s.id, site_name: s.name, basis: b, rate: r, planned_qty: b === "fixed" ? 0 : n(planned_qty), scope, start_date: dateOk(start_date), status: "active" });
+  return { job_id: job.id, contractor: c.name, site: s.name, rate: rateText(job) };
+}
+
+async function findJob({ job, contractor, site }) {
+  if (job) return E.ContractorJob.get(job);
+  const c = await findContractor(contractor);
+  const q = { contractor_id: c.id };
+  if (site) q.site_id = (await findSite(site)).id;
+  const jobs = (await E.ContractorJob.filter(q, ALL)).filter((j) => j.status !== "done");
+  if (jobs.length === 1) return jobs[0];
+  fail(jobs.length ? `${c.name} has ${jobs.length} open jobs: ${jobs.map((j) => `${j.site_name} (job ${j.id})`).join("; ")}. Say the site or job.` : `${c.name} has no open job${site ? " at that site" : ""}. Hire them first.`);
+}
+
+export async function logWork({ job, contractor, site, date, days, sqft, percent, workers = 0, note = "" }) {
+  const j = await findJob({ job, contractor, site });
+  const logs = await E.ContractorLog.filter({ job_id: j.id }, ALL);
+  const row = { days: 0, sqft: 0, percent: 0 };
+  if (j.basis === "day") row.days = n(days) || fail("Give days (0.5 for half a day)");
+  if (j.basis === "sqft") row.sqft = n(sqft) || fail("Give sqft done");
+  if (j.basis === "fixed") {
+    row.percent = n(percent) || fail("Give percent of the job finished in this entry");
+    const so = jobProgress(j, logs).done;
+    if (so + row.percent > 100) fail(`Only ${100 - so}% of this job is left`);
+  }
+  const amount = logAmount(j, row);
+  await E.ContractorLog.create({ job_id: j.id, contractor_id: j.contractor_id, contractor_name: j.contractor_name, site_id: j.site_id, site_name: j.site_name, date: dateOk(date), ...row, amount, workers: n(workers), note });
+  const p = jobProgress(j, [...logs, { job_id: j.id, ...row }]);
+  return { contractor: j.contractor_name, site: j.site_name, this_entry: amount, job_done: p.doneLabel, job_earned: p.earned };
+}
+
+export async function payContractor({ contractor, amount, job, site, type = "payment", date, mode = "cash", reference = "", notes = "" }) {
+  const c = await findContractor(contractor);
+  if (n(amount) <= 0) fail("Amount must be above zero");
+  if (!["payment", "advance"].includes(type)) fail("type must be payment or advance");
+  let j = null;
+  if (job || site) j = await findJob({ job, contractor: c.id, site }).catch((e) => fail(e.message));
+  await E.ContractorPayment.create({ contractor_id: c.id, contractor_name: c.name, job_id: j?.id || "", site_id: j?.site_id || "", site_name: j?.site_name || "", amount: n(amount), date: dateOk(date), mode, type, reference, notes });
+  const [b] = await contractorBalances({ contractor: c.id });
+  return b;
+}
+
+export async function contractorBalances({ contractor } = {}) {
+  const list = contractor ? [await findContractor(contractor)] : await E.Contractor.filter({}, { ...ALL, sort: "name" });
+  const [jobs, logs, pays] = await Promise.all([E.ContractorJob.filter({}, ALL), E.ContractorLog.filter({}, ALL), E.ContractorPayment.filter({}, ALL)]);
+  return list.map((c) => {
+    const mj = jobs.filter((j) => j.contractor_id === c.id);
+    const l = ledger(mj, logs, pays.filter((p) => p.contractor_id === c.id));
+    return { contractor: c.name, id: c.id, ...l, open_jobs: mj.filter((j) => j.status !== "done").map((j) => `${j.site_name}: ${rateText(j)}, ${jobProgress(j, logs).doneLabel}`) };
+  });
+}
+
+/* ---------- Logins ---------- */
+
+export async function listUsers() {
+  return (await E.AppUser.filter({}, { ...ALL, sort: "name" })).map(({ pin_hash, pin_seed, ...u }) => ({ ...u, sample_pin: !!pin_seed }));
+}
+
+export async function upsertLogin({ id, name, phone, role, pin, staff, contractor, active }) {
+  const users = await E.AppUser.filter({}, ALL);
+  const existing = id ? users.find((u) => u.id === id || u.phone === normalizePhone(id)) || fail("Login not found") : null;
+  const r = role ? oneOf(ROLES, role, "role") : existing?.role;
+  if (!r) fail("Give a role: owner, supervisor, staff or contractor");
+  const p = phone ? normalizePhone(phone) : existing?.phone;
+  if (!p || p.length !== 10) fail("Give a 10-digit mobile number");
+  if (users.some((u) => u.phone === p && u.id !== existing?.id)) fail("Another login already uses this number");
+  if (!existing && !validPin(pin)) fail("Set a 4-digit PIN");
+  if (pin && !validPin(pin)) fail("PIN must be 4 digits");
+  const data = { role: r, phone: p };
+  if (name) data.name = String(name).trim();
+  if (active != null) data.active = !!active;
+  if (r === "staff" || r === "supervisor") {
+    const s = staff ? await person(staff) : existing?.staff_id ? { id: existing.staff_id } : fail("Link this login to a staff member");
+    Object.assign(data, { staff_id: s.id, contractor_id: "" });
+    if (!data.name && !existing) data.name = s.name;
+  } else if (r === "contractor") {
+    const c = contractor ? await findContractor(contractor) : existing?.contractor_id ? { id: existing.contractor_id } : fail("Link this login to a contractor");
+    Object.assign(data, { contractor_id: c.id, staff_id: "" });
+    if (!data.name && !existing) data.name = c.name;
+  } else Object.assign(data, { staff_id: "", contractor_id: "" });
+  const owners = users.filter((u) => u.role === "owner" && u.active !== false);
+  if (existing?.role === "owner" && (r !== "owner" || data.active === false) && owners.length <= 1) fail("Keep at least one active owner");
+  if (pin) Object.assign(data, { pin_hash: await hashPin(p, pin), pin_seed: "" });
+  else if (existing && existing.phone !== p) fail("A new number needs a new PIN too");
+  const saved = existing ? await E.AppUser.update(existing.id, data) : await E.AppUser.create({ active: true, ...data, name: data.name || fail("Give a name") });
+  const { pin_hash, pin_seed, ...u } = saved;
+  return u;
+}
+
+/* ---------- Generic ---------- */
+
+export async function counts() {
+  return entityCounts();
+}

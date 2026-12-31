@@ -7,4 +7,5 @@ export default defineConfig({
   plugins: [react()],
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
   build: { chunkSizeWarningLimit: 2000 },
+  server: { proxy: { "/api": "http://localhost:8787", "/mcp": "http://localhost:8787" } },
 });

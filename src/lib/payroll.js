@@ -1,4 +1,4 @@
-import { currentMonth, todayISO } from "@/lib/format";
+import { currentMonth, todayISO } from "./format.js";
 
 // Set to false if Sundays or approved leave are unpaid.
 export const PAID_LEAVE = true;

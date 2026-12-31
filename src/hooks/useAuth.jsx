@@ -1,6 +1,7 @@
 // Who is logged in on this phone. Session = user id in browser storage.
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { IS_REMOTE, call, token } from "@/api/remote";
 import { clearFails, hashPin, lockedFor, normalizePhone, noteFail } from "@/lib/auth";
 
 const KEY = "lecasa-session";
@@ -27,6 +28,23 @@ export function AuthProvider({ children }) {
   const [ready, setReady] = useState(false);
 
   const refresh = useCallback(async () => {
+    if (IS_REMOTE) {
+      if (!token.get()) {
+        setUser(null);
+        setReady(true);
+        return;
+      }
+      try {
+        setUser((await call({ action: "me" })).user);
+      } catch (err) {
+        if (err.status === 401) {
+          token.set(null);
+          setUser(null);
+        }
+      }
+      setReady(true);
+      return;
+    }
     const id = readSession();
     if (!id) {
       setUser(null);
@@ -49,9 +67,22 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     refresh();
+    const out = () => setUser(null);
+    window.addEventListener("lecasa-logged-out", out);
+    return () => window.removeEventListener("lecasa-logged-out", out);
   }, [refresh]);
 
+  const remoteLogin = useCallback(async (body) => {
+    const r = await call(body);
+    token.set(r.token);
+    setUser(r.user);
+    return r.user;
+  }, []);
+
+  const setupOwner = useCallback((name, phone, pin) => remoteLogin({ action: "setup", name, phone, pin }), [remoteLogin]);
+
   const login = useCallback(async (phone, pin) => {
+    if (IS_REMOTE) return remoteLogin({ action: "login", phone, pin });
     const p = normalizePhone(phone);
     const wait = lockedFor(p);
     if (wait) throw new Error(`Too many wrong PINs. Try again in ${wait} minute${wait > 1 ? "s" : ""}.`);
@@ -72,14 +103,15 @@ export function AuthProvider({ children }) {
     writeSession(u.id);
     setUser({ ...u, pin_hash: hash });
     return u;
-  }, []);
+  }, [remoteLogin]);
 
   const logout = useCallback(() => {
+    token.set(null);
     writeSession(null);
     setUser(null);
   }, []);
 
-  return <Ctx.Provider value={{ user, ready, login, logout, refresh }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ user, ready, login, logout, refresh, setupOwner }}>{children}</Ctx.Provider>;
 }
 
 export default function useAuth() {

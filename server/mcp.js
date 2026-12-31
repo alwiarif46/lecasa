@@ -1,0 +1,220 @@
+// LeCasa MCP server: every part of the ERP as tools for Claude, with the owner's rights.
+import { timingSafeEqual } from "node:crypto";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
+import * as ops from "./ops.js";
+import { entities as E } from "./store.js";
+import { ENTITIES, describeText } from "./schema.js";
+
+const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("YYYY-MM-DD");
+const month = z.string().regex(/^\d{4}-\d{2}$/).describe("YYYY-MM");
+const ref = (what) => z.string().describe(`${what}: id or name`);
+const money = z.number().nonnegative();
+const entityName = z.enum(Object.keys(ENTITIES));
+
+const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+const RISKY = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
+
+const out = (data) => ({ content: [{ type: "text", text: JSON.stringify(data, null, 1) }] });
+
+function wrap(fn) {
+  return async (args) => {
+    try {
+      return out(await fn(args || {}));
+    } catch (err) {
+      const msg = err instanceof ops.OpError || err.status ? err.message : `Server error: ${err.message}`;
+      return { isError: true, content: [{ type: "text", text: msg }] };
+    }
+  };
+}
+
+// Turn names into ids for imports: staff, site, party, contractor, product.
+const LINKS = [
+  ["staff", "Staff", "staff_id", "staff_name"],
+  ["site", "Site", "site_id", "site_name"],
+  ["party", "Party", "party_id", "party_name"],
+  ["contractor", "Contractor", "contractor_id", "contractor_name"],
+  ["product", "Product", "product_id", "product_name"],
+];
+
+async function importRecords({ entity, rows, dry_run = true }) {
+  const spec = ENTITIES[entity];
+  if (entity === "AppUser") throw new ops.OpError("Use save_login for logins, so PINs are hashed.");
+  const ready = [];
+  const problems = [];
+  for (const [i, raw] of rows.entries()) {
+    const row = { ...raw };
+    try {
+      for (const [key, ent, idKey, nameKey] of LINKS) {
+        if (row[key] != null && !row[idKey]) {
+          const hit = await ops.resolve(ent, row[key], { label: ent.toLowerCase() });
+          row[idKey] = hit.id;
+          row[nameKey] ||= hit.name;
+          delete row[key];
+        }
+      }
+      const missing = spec.required.filter((k) => row[k] == null || row[k] === "");
+      if (missing.length) throw new ops.OpError(`missing ${missing.join(", ")}`);
+      ready.push(row);
+    } catch (err) {
+      problems.push({ row: i + 1, error: err.message });
+    }
+  }
+  if (dry_run || problems.length) return { dry_run: true, would_create: ready.length, problems, preview: ready.slice(0, 5), next: problems.length ? "Fix the problem rows and call again." : "Call again with dry_run false to save." };
+  const created = await E[entity].bulkCreate(ready.map((r) => ({ ...r, created_by_id: "mcp" })));
+  return { created: created.length, ids: created.map((r) => r.id) };
+}
+
+export function buildServer() {
+  const s = new McpServer({ name: "lecasa-erp", version: "1.0.0" }, {
+    instructions:
+      "LeCasa ERP for a UPVC doors and windows factory. Money is in rupees, dates YYYY-MM-DD, India time. Use names or ids for people, sites, parties and products; tools reply with choices when a name is ambiguous. Prefer the specific tools (create_invoice, mark_attendance, add_expenses, hire_contractor) over import_records, because they apply tax, numbering, stock and pay rules. For backfill from paper or files: read the document, call the tool with dry_run where offered, show the user what will be saved, then save. Old invoices: pass invoice_number from the paper and affect_stock false.",
+  });
+  const tool = (name, title, description, input, annotations, fn) => s.registerTool(name, { title, description, inputSchema: input, annotations }, wrap(fn));
+
+  /* Overview and data */
+  tool("lecasa_overview", "Business overview", "Sales and dues this month, overdue invoices, low stock, sites needing attention, field check-ins today, contractor dues.", {}, READ, () => ops.overview());
+  tool("describe_data", "Describe the data", "Every record type with its fields, and how many records each has. Read this before import_records or find_records.", {}, READ, async () => ({ entities: describeText(), counts: await ops.counts() }));
+  tool("find_records", "Find records", "Search any record type. where: {field: value} or {field: {$gte, $lte, $in, $ne, $contains}}.", {
+    entity: entityName, where: z.record(z.any()).optional(), sort: z.string().optional().describe("field, or -field for newest first"), limit: z.number().int().min(1).max(500).optional(),
+  }, READ, async ({ entity, where = {}, sort = "-created_date", limit = 50 }) => {
+    const rows = await E[entity].filter(where, { sort, limit });
+    return { count: rows.length, rows: entity === "AppUser" ? rows.map(({ pin_hash, pin_seed, ...u }) => u) : rows.map((r) => (r.photos?.length ? { ...r, photos: `${r.photos.length} photo(s)` } : r)) };
+  });
+  tool("import_records", "Import records (backfill)", "Bulk add records of any type from paper registers, spreadsheets or old files. Names in staff/site/party/contractor/product are matched to ids. Runs as a dry run unless dry_run is false.", {
+    entity: entityName, rows: z.array(z.record(z.any())).min(1).max(500), dry_run: z.boolean().optional(),
+  }, WRITE, importRecords);
+  tool("update_record", "Update a record", "Change fields on one record of any type. Prefer the specific tools where one exists.", { entity: entityName, id: z.string(), changes: z.record(z.any()) }, WRITE, async ({ entity, id, changes }) => {
+    if (entity === "AppUser") throw new ops.OpError("Use save_login for logins.");
+    if (entity === "Product" && "stock_qty" in changes) throw new ops.OpError("Use adjust_stock so the stock register stays correct.");
+    return E[entity].update(id, changes);
+  });
+  tool("delete_record", "Delete a record", "Permanently delete one record. Invoices cannot be deleted, cancel them. Needs confirm true after the user agrees.", { entity: entityName, id: z.string(), confirm: z.boolean() }, RISKY, async ({ entity, id, confirm }) => {
+    if (!confirm) throw new ops.OpError("Ask the user first, then call again with confirm true.");
+    if (entity === "Invoice") throw new ops.OpError("Invoices are cancelled, not deleted. Use cancel_invoice.");
+    const r = await E[entity].get(id);
+    await E[entity].delete(id);
+    return { deleted: entity, id, name: r.name || r.title || r.invoice_number || "" };
+  });
+
+  /* Parties, products, stock */
+  tool("save_party", "Add or edit a client", "Create a party (client), or update one by id.", {
+    id: z.string().optional(), name: z.string().optional(), contact_person: z.string().optional(), phone: z.string().optional(), email: z.string().optional(), gstin: z.string().optional(),
+    billing_address: z.string().optional(), city: z.string().optional(), state: z.string().optional(), pincode: z.string().optional(), credit_limit: money.optional(), opening_balance: z.number().optional(), status: z.enum(["active", "inactive"]).optional(), notes: z.string().optional(),
+  }, WRITE, ops.upsertParty);
+  tool("party_statement", "Client statement", "What a client was billed, paid and still owes, with invoices and payments.", { party: ref("Party") }, READ, ({ party }) => ops.partyStatement(party));
+  tool("save_product", "Add or edit a product", "Create a stock item (stock_qty here becomes opening stock), or update one by id. Change stock with adjust_stock.", {
+    id: z.string().optional(), name: z.string().optional(), sku: z.string().optional(), category: z.string().optional(), unit: z.string().optional(), hsn_code: z.string().optional(), gst_rate: z.number().optional(),
+    purchase_price: money.optional(), selling_price: money.optional(), stock_qty: z.number().optional(), min_stock: z.number().optional(), location: z.string().optional(), status: z.enum(["active", "inactive"]).optional(),
+  }, WRITE, ops.upsertProduct);
+  tool("adjust_stock", "Stock in, out or count", "Record stock received (in), issued (out) or a physical count (adjustment sets the quantity).", {
+    product: ref("Product"), type: z.enum(["in", "out", "adjustment"]), quantity: z.number(), reference: z.string().optional(), party_name: z.string().optional(), date: date.optional(), notes: z.string().optional(),
+  }, WRITE, ops.adjustStock);
+  tool("list_products", "List products and stock", "Products with stock, minimum and price. low_only for items at or below minimum.", { low_only: z.boolean().optional() }, READ, async ({ low_only }) => {
+    const rows = await E.Product.filter({}, { sort: "name", limit: 2000 });
+    return rows.filter((p) => !low_only || Number(p.stock_qty) <= Number(p.min_stock)).map((p) => ({ id: p.id, name: p.name, unit: p.unit, stock: p.stock_qty, min: p.min_stock, rate: p.selling_price, gst: p.gst_rate }));
+  });
+
+  /* Invoices */
+  const item = z.object({
+    product: z.string().optional().describe("product id or name; fills rate, unit, HSN and GST"), description: z.string().optional(), qty: z.number().positive(), rate: money.optional(),
+    gst_rate: z.number().optional().describe("0, 5, 12, 18 or 28"), unit: z.string().optional(), hsn_code: z.string().optional(),
+  });
+  tool("create_invoice", "Create an invoice", "Make a GST invoice with next number, tax and stock out. For old paper invoices pass invoice_number and affect_stock false. paid_amount records money already received.", {
+    party: ref("Party").optional(), invoice_date: date.optional(), due_date: date.optional(), items: z.array(item).min(1), discount: money.optional(), tax_mode: z.enum(["intra", "inter"]).optional(),
+    place_of_supply: z.string().optional(), notes: z.string().optional(), invoice_number: z.string().optional(), affect_stock: z.boolean().optional(), paid_amount: money.optional(), payment_mode: z.string().optional(), payment_reference: z.string().optional(),
+  }, WRITE, ops.createInvoice);
+  tool("cancel_invoice", "Cancel an invoice", "Cancel an invoice and return its stock. Ask the user first.", { invoice: z.string().describe("invoice number or id") }, RISKY, ({ invoice }) => ops.cancelInvoice(invoice));
+  tool("record_invoice_payment", "Record a payment received", "Money received against an invoice.", { invoice: z.string(), amount: z.number().positive(), date: date.optional(), mode: z.enum(["cash", "bank", "upi", "cheque"]).optional(), reference: z.string().optional(), notes: z.string().optional() }, WRITE, ops.recordPayment);
+  tool("list_invoices", "List invoices", "Invoices with balances. status: unpaid, partial, paid, cancelled, or due (unpaid and partial).", { status: z.enum(["unpaid", "partial", "paid", "cancelled", "due"]).optional(), party: z.string().optional(), from: date.optional(), to: date.optional(), limit: z.number().int().max(500).optional() }, READ, ops.listInvoices);
+  tool("get_invoice", "Invoice detail", "One invoice with items, tax and payments.", { invoice: z.string() }, READ, ({ invoice }) => ops.getInvoice(invoice));
+
+  /* People and pay */
+  tool("save_staff", "Add or edit staff", "Create an employee (monthly_salary or daily_wage), or update one by id.", {
+    id: z.string().optional(), name: z.string().optional(), role: z.string().optional(), department: z.string().optional(), phone: z.string().optional(), email: z.string().optional(), address: z.string().optional(), join_date: date.optional(),
+    employment_type: z.enum(["full_time", "contract", "part_time"]).optional(), monthly_salary: money.optional(), daily_wage: money.optional(), status: z.enum(["active", "inactive"]).optional(), notes: z.string().optional(),
+  }, WRITE, ops.upsertStaff);
+  tool("list_staff", "List staff", "Employees with role, pay and status.", { include_inactive: z.boolean().optional() }, READ, async ({ include_inactive }) => (await E.Staff.filter({}, { sort: "name", limit: 2000 })).filter((s) => include_inactive || s.status !== "inactive").map((s) => ({ id: s.id, name: s.name, role: s.role, phone: s.phone, monthly_salary: s.monthly_salary, daily_wage: s.daily_wage, status: s.status })));
+  tool("mark_attendance", "Mark attendance", "Mark one day for several staff. Use for today or to backfill a paper register day by day. overwrite false keeps days already marked.", {
+    date: date, entries: z.array(z.object({ staff: ref("Staff"), status: z.enum(["present", "absent", "half_day", "leave"]), check_in: z.string().optional(), check_out: z.string().optional(), overtime_hours: z.number().optional(), notes: z.string().optional() })).min(1),
+    overwrite: z.boolean().optional(),
+  }, WRITE, ops.markAttendance);
+  tool("attendance_report", "Attendance report", "Per person for a month: present, half days, leave, absent, payable days and pay so far.", { month: month.optional(), staff: z.string().optional() }, READ, ops.attendanceReport);
+  tool("run_payroll", "Payroll", "Work out pay for a month from attendance less advances. generate true saves draft payroll records.", { month, generate: z.boolean().optional() }, WRITE, ops.payroll);
+  tool("mark_payroll_paid", "Mark salary paid", "Mark one person's payroll for a month as paid.", { month, staff: ref("Staff"), paid_date: date.optional() }, WRITE, ops.markPayrollPaid);
+  tool("pay_staff", "Pay staff or give advance", "Record salary, advance, bonus or other money given to staff.", { staff: ref("Staff"), amount: z.number().positive(), type: z.enum(["salary", "advance", "bonus", "other"]).optional(), date: date.optional(), mode: z.string().optional(), month: month.optional(), reference: z.string().optional(), notes: z.string().optional() }, WRITE, ops.staffPayment);
+
+  /* Expenses */
+  tool("add_expenses", "Add expenses", "Add one or many expenses (from bills, vouchers, a cash book). New categories are created.", {
+    rows: z.array(z.object({ date: date.optional(), description: z.string().optional(), category: z.string().optional(), amount: z.number().positive(), paid_to: z.string().optional(), mode: z.string().optional(), reference: z.string().optional(), notes: z.string().optional() })).min(1).max(500),
+  }, WRITE, ops.addExpenses);
+  tool("expense_summary", "Expense summary", "Expenses between two dates, by category.", { from: date, to: date }, READ, ops.expenseSummary);
+
+  /* Sites */
+  tool("list_sites", "List sites", "Sites with health, reasons, progress, team, contractors, open issues and pending counts.", { status: z.enum(["active", "on_hold", "completed", "all"]).optional() }, READ, ops.listSites);
+  tool("site_detail", "Site detail", "Everything on one site: health, team, contractors with dues, open issues, pending, recent updates, today's check-ins.", { site: ref("Site") }, READ, ({ site }) => ops.siteDetail(site));
+  tool("save_site", "Add or edit a site", "Create a site or update one by id. location takes '34.07, 74.82' or a Google Maps link and sets the check-in point.", {
+    id: z.string().optional(), name: z.string().optional(), party: z.string().optional(), address: z.string().optional(), city: z.string().optional(), stage: z.string().optional(), status: z.string().optional(),
+    start_date: date.optional(), target_date: date.optional(), value: money.optional(), progress: z.number().optional(), contact_name: z.string().optional(), contact_phone: z.string().optional(), hold_reason: z.string().optional(), notes: z.string().optional(),
+    location: z.string().optional(), radius: z.number().optional(), start_time: z.string().optional().describe("HH:MM work start"),
+  }, WRITE, ops.upsertSite);
+  tool("assign_to_site", "Assign people to a site", "Deploy one or more staff to a site, each with a role (supervisor, fitter, technician, helper, driver).", { site: ref("Site"), people: z.array(z.object({ staff: ref("Staff"), role: z.string().optional() })).min(1), from_date: date.optional() }, WRITE, ops.assignPeople);
+  tool("remove_from_site", "Remove from a site", "End a staff member's assignment at a site.", { site: ref("Site"), staff: ref("Staff") }, WRITE, ops.removeFromSite);
+  tool("post_site_update", "Post a site update", "Progress report for a site: what happened, % done, stage. Backfill old diary entries with date.", { site: ref("Site"), note: z.string(), staff: z.string().optional().describe("who reported"), progress: z.number().min(0).max(100).optional(), stage: z.string().optional(), date: date.optional() }, WRITE, ops.postUpdate);
+  tool("report_issue", "Report a site issue", "Record a problem at a site, who will fix it and by when. blocking means work is stopped.", { site: ref("Site"), title: z.string(), details: z.string().optional(), priority: z.enum(["low", "medium", "high", "critical"]).optional(), blocking: z.boolean().optional(), assign_to: z.string().optional(), due_date: date.optional(), reported_by: z.string().optional(), date: date.optional() }, WRITE, ops.reportIssue);
+  tool("update_issue", "Update or close an issue", "Change an issue, reassign it, or close it with resolve true and a resolution.", { issue: z.string().describe("issue id or title"), site: z.string().optional(), resolve: z.boolean().optional(), resolution: z.string().optional(), resolved_by: z.string().optional(), priority: z.string().optional(), blocking: z.boolean().optional(), assign_to: z.string().optional(), due_date: date.optional(), details: z.string().optional() }, WRITE, ops.updateIssue);
+  tool("list_issues", "List site issues", "Open issues (or all) across sites or for one site.", { site: z.string().optional(), open_only: z.boolean().optional() }, READ, ops.listIssues);
+  tool("add_pending", "Add pending items", "Add things still pending at a site, with who must close each and by when.", { site: ref("Site"), items: z.array(z.object({ title: z.string(), type: z.string().optional(), owner: z.string().optional(), due_date: date.optional(), notes: z.string().optional() })).min(1) }, WRITE, ops.addPending);
+  tool("close_pending", "Close a pending item", "Mark a pending item done (or not done).", { item: z.string().describe("id or title"), site: z.string().optional(), done: z.boolean().optional(), done_by: z.string().optional() }, WRITE, ops.closePending);
+  tool("list_pending", "List pending items", "Open pending items across sites, for one site or one person, optionally overdue only.", { site: z.string().optional(), owner: z.string().optional(), overdue_only: z.boolean().optional() }, READ, ops.listPending);
+  tool("needs_attention", "Needs attention", "Everything that needs the owner now: blocking issues, overdue items, silent sites, no team, people away or not checked in, idle contractors.", {}, READ, () => ops.attentionList());
+
+  /* Field */
+  tool("field_status", "Who is on site", "For a day: everyone deployed, whether they checked in, were away from the site, late, or missing.", { date: date.optional() }, READ, ops.fieldStatus);
+  tool("person_history", "Person's check-ins and attendance", "One staff member or contractor's check-ins and attendance for a month.", { who: z.string(), month: month.optional() }, READ, ops.personHistory);
+  tool("record_checkin", "Enter a check-in", "Enter a check-in or check-out for someone, for example from a paper register. Marked as entered by owner.", { who: z.string(), site: ref("Site"), kind: z.enum(["in", "out"]).optional(), date: date.optional(), time: z.string().describe("HH:MM"), lat: z.number().optional(), lng: z.number().optional() }, WRITE, ops.recordCheckin);
+
+  /* Contractors */
+  tool("save_contractor", "Add or edit a contractor", "Create an outside contractor or crew, or update one by id.", { id: z.string().optional(), name: z.string().optional(), firm: z.string().optional(), trade: z.string().optional(), phone: z.string().optional(), team_size: z.number().optional(), default_basis: z.enum(["day", "sqft", "fixed"]).optional(), default_rate: money.optional(), status: z.enum(["active", "inactive"]).optional(), notes: z.string().optional() }, WRITE, ops.upsertContractor);
+  tool("hire_contractor", "Hire a contractor for a site", "Put a contractor on a site paid per day, per sqft, or a fixed amount.", { contractor: ref("Contractor"), site: ref("Site"), basis: z.enum(["day", "sqft", "fixed"]).optional(), rate: money.optional(), planned_qty: z.number().optional().describe("days or sqft planned"), scope: z.string().optional(), start_date: date.optional() }, WRITE, ops.hireContractor);
+  tool("log_contractor_work", "Log contractor work", "Record work done: days for day wage, sqft for per-sqft, percent finished for fixed jobs.", { contractor: z.string().optional(), site: z.string().optional(), job: z.string().optional(), date: date.optional(), days: z.number().optional(), sqft: z.number().optional(), percent: z.number().optional(), workers: z.number().optional(), note: z.string().optional() }, WRITE, ops.logWork);
+  tool("pay_contractor", "Pay a contractor", "Record a payment or advance to a contractor, optionally against a site job.", { contractor: ref("Contractor"), amount: z.number().positive(), site: z.string().optional(), job: z.string().optional(), type: z.enum(["payment", "advance"]).optional(), date: date.optional(), mode: z.string().optional(), reference: z.string().optional(), notes: z.string().optional() }, WRITE, ops.payContractor);
+  tool("contractor_balances", "Contractor balances", "What each contractor earned, was paid and is due, with open jobs.", { contractor: z.string().optional() }, READ, ops.contractorBalances);
+
+  /* Logins */
+  tool("list_logins", "List logins", "Who can log in, their role and last login. PINs are never shown.", {}, READ, () => ops.listUsers());
+  tool("save_login", "Create or change a login", "Create a login (mobile + 4-digit PIN), reset a PIN, change role, or switch it off (active false). id can be the login id or phone.", { id: z.string().optional(), name: z.string().optional(), phone: z.string().optional(), role: z.enum(["owner", "supervisor", "staff", "contractor"]).optional(), pin: z.string().regex(/^\d{4}$/).optional(), staff: z.string().optional(), contractor: z.string().optional(), active: z.boolean().optional() }, WRITE, ops.upsertLogin);
+
+  return s;
+}
+
+export function keyOk(given) {
+  const want = process.env.LECASA_MCP_KEY || "";
+  if (want.length < 24 || !given) return false;
+  const a = Buffer.from(String(given));
+  const b = Buffer.from(want);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** Node (req, res) handler: stateless Streamable HTTP, a fresh server per request. */
+export async function mcpRoute(req, res, key) {
+  if (!keyOk(key)) {
+    res.statusCode = 404;
+    return res.end("Not found");
+  }
+  if (req.method !== "POST") {
+    res.statusCode = 405;
+    res.setHeader("Allow", "POST");
+    return res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null }));
+  }
+  const server = buildServer();
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  res.on("close", () => {
+    transport.close();
+    server.close();
+  });
+  await server.connect(transport);
+  await transport.handleRequest(req, res, req.body);
+}

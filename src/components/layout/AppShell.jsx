@@ -4,7 +4,7 @@ import {
   LayoutDashboard, Users, Truck, FileText, Boxes, HardHat, CalendarCheck, Wallet, Receipt, Route as RouteIcon, Menu, RotateCcw, MapPin, UsersRound, Hammer, LocateFixed, LogIn, LogOut, ClipboardPen, History, KeyRound,
 } from "lucide-react";
 import { toast } from "sonner";
-import { base44 } from "@/api/base44Client";
+import { base44, IS_REMOTE } from "@/api/base44Client";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -113,8 +113,8 @@ function Footer() {
         </div>
         <button type="button" onClick={logout} className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-2 text-paper/70 hover:bg-paper/10 hover:text-paper"><LogOut className="h-3.5 w-3.5" /> Log out</button>
       </div>
-      <p>Local mode: data is saved in this browser only.</p>
-      {user?.role !== "owner" ? null : confirm ? (
+      <p>{IS_REMOTE ? "Shared data: everyone sees the same records." : "Local mode: data is saved in this browser only."}</p>
+      {IS_REMOTE || user?.role !== "owner" ? null : confirm ? (
         <div className="mt-2 flex gap-2">
           <button
             type="button"

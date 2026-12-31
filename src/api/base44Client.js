@@ -1,5 +1,6 @@
 // Local stand-in for the Base44 SDK. Same calls (entities.X.filter/get/create/update/delete/bulkCreate),
 // stored in this browser's localStorage. Swap back to createClient from @base44/sdk to use Base44 again.
+import { IS_REMOTE, remoteClient } from "@/api/remote";
 import { seedData, seedSites, seedContractors, seedCheckins, seedUsers, SEED_SITE_POINTS } from "@/api/seed";
 
 const KEY = "lecasa-erp-db-v1";
@@ -127,7 +128,7 @@ function entity(name) {
 }
 
 const cache = {};
-export const base44 = {
+const localClient = {
   entities: new Proxy({}, { get: (_, name) => (cache[name] ??= entity(String(name))) }),
   auth: {
     async me() {
@@ -139,3 +140,6 @@ export const base44 = {
     save();
   },
 };
+
+export const base44 = IS_REMOTE ? remoteClient : localClient;
+export { IS_REMOTE };
