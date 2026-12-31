@@ -1,6 +1,7 @@
 // One Postgres table holds every record, so the app keeps its entity API unchanged.
-// Production: DATABASE_URL (Supabase pooler string). Local tests: embedded Postgres (PGlite).
-process.env.TZ = process.env.LECASA_TZ || "Asia/Kolkata";
+// Cloudflare Workers cannot share a socket between requests, so each request opens its
+// own connection (withDb) to the Supabase transaction pooler and closes it at the end.
+import { AsyncLocalStorage } from "node:async_hooks";
 
 export const SCHEMA = `
 create table if not exists lecasa_records (
@@ -15,37 +16,52 @@ create index if not exists lecasa_records_data on lecasa_records using gin (data
 alter table lecasa_records enable row level security;
 `;
 
-let queryFn = null;
-let ready = null;
+const als = new AsyncLocalStorage();
+let fallback = null; // test or dev driver: (sql, params) => {rows}
+let schemaReady = false;
 
-async function connect() {
-  if (process.env.DATABASE_URL) {
-    const { default: pg } = await import("pg");
-    const pool = new pg.Pool({
-      connectionString: process.env.DATABASE_URL,
-      max: 3,
-      ssl: process.env.DATABASE_SSL === "off" ? false : { rejectUnauthorized: false },
-    });
-    return (sql, params) => pool.query(sql, params);
+export function setTimezone(env = {}) {
+  const tz = env.LECASA_TZ || process.env.LECASA_TZ || "Asia/Kolkata";
+  globalThis.LECASA_TZ = tz;
+  process.env.TZ = tz;
+}
+setTimezone();
+
+/** Use a fixed query function (local embedded Postgres in tests and the dev server). */
+export function useQuery(fn) {
+  fallback = fn;
+  schemaReady = false;
+}
+
+async function ensureSchema(run) {
+  if (schemaReady) return;
+  await run(SCHEMA, []);
+  schemaReady = true;
+}
+
+/** Run fn with a fresh Postgres connection for this request (production). */
+export async function withDb(databaseUrl, fn) {
+  if (!databaseUrl) {
+    if (!fallback) throw Object.assign(new Error("Server is missing DATABASE_URL."), { status: 500 });
+    return fn();
   }
-  const { PGlite } = await import("@electric-sql/pglite");
-  const pg = new PGlite(process.env.LECASA_PGLITE_DIR || undefined);
-  return async (sql, params) => {
-    if (params?.length) return pg.query(sql, params);
-    await pg.exec(sql);
-    return { rows: [] };
-  };
+  const { default: pg } = await import("pg");
+  const client = new pg.Client({
+    connectionString: databaseUrl,
+    ssl: /localhost|127\.0\.0\.1/.test(databaseUrl) ? false : { rejectUnauthorized: false },
+  });
+  await client.connect();
+  const run = (sql, params) => (params?.length ? client.query(sql, params) : client.query(sql));
+  try {
+    return await als.run(run, fn);
+  } finally {
+    await client.end().catch(() => {});
+  }
 }
 
 export async function query(sql, params = []) {
-  if (!queryFn) queryFn = await connect();
-  if (!ready) ready = queryFn(SCHEMA);
-  await ready;
-  return queryFn(sql, params);
-}
-
-/** Test hook: point the store at a fresh database. */
-export function useQuery(fn) {
-  queryFn = fn;
-  ready = null;
+  const run = als.getStore() || fallback;
+  if (!run) throw Object.assign(new Error("No database connection."), { status: 500 });
+  await ensureSchema(run);
+  return run(sql, params);
 }

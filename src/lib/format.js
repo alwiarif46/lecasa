@@ -27,8 +27,10 @@ export function formatMonth(value) {
   return new Intl.DateTimeFormat("en-IN", { month: "short", year: "numeric", timeZone: "UTC" }).format(d);
 }
 
-// Local date, so "today" in India is correct before 5:30 AM.
+// Local date, so "today" in India is correct before 5:30 AM. The server sets
+// globalThis.LECASA_TZ (Cloudflare runs on UTC), the browser uses the phone's own zone.
 export function todayISO() {
+  if (globalThis.LECASA_TZ) return new Intl.DateTimeFormat("en-CA", { timeZone: globalThis.LECASA_TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }

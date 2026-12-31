@@ -1,7 +1,6 @@
 // LeCasa MCP server: every part of the ERP as tools for Claude, with the owner's rights.
 import { timingSafeEqual } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import * as ops from "./ops.js";
 import { entities as E } from "./store.js";
@@ -196,25 +195,4 @@ export function keyOk(given) {
   const a = Buffer.from(String(given));
   const b = Buffer.from(want);
   return a.length === b.length && timingSafeEqual(a, b);
-}
-
-/** Node (req, res) handler: stateless Streamable HTTP, a fresh server per request. */
-export async function mcpRoute(req, res, key) {
-  if (!keyOk(key)) {
-    res.statusCode = 404;
-    return res.end("Not found");
-  }
-  if (req.method !== "POST") {
-    res.statusCode = 405;
-    res.setHeader("Allow", "POST");
-    return res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null }));
-  }
-  const server = buildServer();
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-  res.on("close", () => {
-    transport.close();
-    server.close();
-  });
-  await server.connect(transport);
-  await transport.handleRequest(req, res, req.body);
 }

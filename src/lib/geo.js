@@ -62,6 +62,10 @@ export const minutesOf = (hhmm) => {
   return Number.isFinite(h) ? h * 60 + (m || 0) : null;
 };
 export const nowMinutes = () => {
+  if (globalThis.LECASA_TZ) {
+    const [h, m] = new Intl.DateTimeFormat("en-GB", { timeZone: globalThis.LECASA_TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date()).split(":").map(Number);
+    return h * 60 + m;
+  }
   const d = new Date();
   return d.getHours() * 60 + d.getMinutes();
 };

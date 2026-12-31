@@ -4,3 +4,5 @@ dist/
 .vite/
 *.log
 .pglite
+.dev.vars
+.wrangler

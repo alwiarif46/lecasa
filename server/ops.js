@@ -166,7 +166,7 @@ export async function createInvoice(input) {
   if (!["intra", "inter"].includes(mode)) fail("tax_mode must be intra (CGST+SGST) or inter (IGST)");
   const t = computeTotals(lines, discount, mode);
   const all = await E.Invoice.filter({}, ALL);
-  let number = invoice_number ? String(invoice_number).trim() : nextInvoiceNumber(all.map((x) => x.invoice_number), new Date(`${date}T12:00:00`));
+  let number = invoice_number ? String(invoice_number).trim() : nextInvoiceNumber(all.map((x) => x.invoice_number), new Date(`${date}T12:00:00Z`));
   if (all.some((x) => x.invoice_number === number)) fail(`Invoice number ${number} already exists`);
   const paid = Math.min(n(paid_amount), t.total);
   const inv = await E.Invoice.create({
@@ -620,7 +620,7 @@ export async function recordCheckin({ who, site, kind = "in", date, time, lat, l
   const t = /^\d{2}:\d{2}$/.test(time || "") ? time : fail("time must look like 09:30");
   const pt = lat != null && lng != null ? { lat: n(lat), lng: n(lng) } : null;
   const dist = pt && s.lat != null ? distanceM(pt, { lat: n(s.lat), lng: n(s.lng) }) : null;
-  return E.SiteCheckin.create({ person_id: p.id, person_name: p.name, person_type: type, site_id: s.id, site_name: s.name, kind, date: d, time: t, at: new Date(`${d}T${t}:00`).toISOString(), lat: pt?.lat ?? null, lng: pt?.lng ?? null, distance_m: dist, within: dist == null ? null : dist <= n(s.radius || DEFAULT_RADIUS), source: "entered by owner" });
+  return E.SiteCheckin.create({ person_id: p.id, person_name: p.name, person_type: type, site_id: s.id, site_name: s.name, kind, date: d, time: t, at: new Date(`${d}T${t}:00${process.env.LECASA_UTC_OFFSET || "+05:30"}`).toISOString(), lat: pt?.lat ?? null, lng: pt?.lng ?? null, distance_m: dist, within: dist == null ? null : dist <= n(s.radius || DEFAULT_RADIUS), source: "entered by owner" });
 }
 
 /* ---------- Contractors ---------- */

@@ -53,24 +53,3 @@ export async function handleData(body = {}, headers = {}) {
   if (entity === "AppUser") result = Array.isArray(result) ? result.map(publicUser) : publicUser(result);
   return { status: 200, json: { result } };
 }
-
-/** Node (req, res) wrapper used by Vercel and the local dev server. */
-export async function dataRoute(req, res) {
-  if (req.method === "OPTIONS") return send(res, 204, null);
-  if (req.method !== "POST") return send(res, 405, { error: "POST only" });
-  try {
-    const body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
-    const out = await handleData(body, req.headers);
-    send(res, out.status, out.json);
-  } catch (err) {
-    send(res, err.status || 500, { error: err.status ? err.message : "Server error" });
-    if (!err.status) console.error(err);
-  }
-}
-
-function send(res, status, json) {
-  res.statusCode = status;
-  res.setHeader("Content-Type", "application/json");
-  res.setHeader("Cache-Control", "no-store");
-  res.end(json == null ? "" : JSON.stringify(json));
-}
