@@ -42,18 +42,18 @@ Server dates follow India time (`LECASA_TZ`, default `Asia/Kolkata`).
 
 Anyone who has this URL has full owner access. Keep it private. To revoke it, change `LECASA_MCP_KEY` in Cloudflare and redeploy, then update the connector URL.
 
-### What Claude can do with it (48 tools)
+### What Claude can do with it (64 tools)
 
 - **Overview:** sales and dues this month, overdue invoices, low stock, sites needing attention, who is on site.
-- **Clients and billing:** add or edit parties, create GST invoices (numbering, CGST/SGST or IGST, stock out), record payments, cancel invoices (stock back), client statements.
-- **Stock:** add products with opening stock, stock in, out and physical counts, low-stock list.
-- **Staff:** add staff, mark attendance for a day, attendance report, payroll for a month, mark salary paid, advances.
-- **Expenses:** add many at once, summary by category.
-- **Sites:** add or edit sites (with a Google Maps link for the check-in point), assign people with roles, post updates, report and close issues, add and close pending items, needs-attention list.
-- **Field:** who checked in where today, a person's month of check-ins, enter a check-in from a paper register.
-- **Contractors:** add, hire for a site by day, sqft or fixed amount, log work, pay or advance, balances.
+- **Clients, suppliers and billing:** add or edit clients and suppliers, client list with balances and credit limits, GST invoices (numbering, CGST/SGST or IGST, stock out), record or remove payments, cancel invoices (stock back), client statements, e-way bills linked to invoices, sales and GST report by month, day or client.
+- **Stock:** add products with opening stock, stock in, out and physical counts, low-stock list, stock register.
+- **Staff:** add staff, mark attendance for a day (or everyone present but a few), attendance report, payroll for a month, edit a salary sheet, mark salary paid, advances and other payments, a person's month-by-month ledger.
+- **Expenses:** add many at once, edit one, summary by category.
+- **Sites:** add or edit sites (with a Google Maps link for the check-in point), assign people with roles, team board, post updates, report and close issues, add and close pending items, needs-attention list.
+- **Field:** who checked in where today, a person's month of check-ins, enter a check-in from a paper register, who has agreed to location use.
+- **Contractors:** add, hire for a site by day, sqft or fixed amount, change a job's rate or finish it, log work, pay or advance, balances, full detail per contractor.
 - **Logins:** create logins, reset PINs, switch logins off.
-- **Any record:** describe the data, search any record type, update or delete one record, bulk import.
+- **Any record:** describe the data, search any record type, update or delete one record, bulk import. Edits that would break totals (invoice amounts, payments, stock, salary sheets) are refused and point to the right tool.
 
 ### Backfill from paper or old files
 

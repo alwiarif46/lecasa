@@ -88,11 +88,18 @@ export function buildServer() {
   tool("update_record", "Update a record", "Change fields on one record of any type. Prefer the specific tools where one exists.", { entity: entityName, id: z.string(), changes: z.record(z.any()) }, WRITE, async ({ entity, id, changes }) => {
     if (entity === "AppUser") throw new ops.OpError("Use save_login for logins.");
     if (entity === "Product" && "stock_qty" in changes) throw new ops.OpError("Use adjust_stock so the stock register stays correct.");
+    if (entity === "Invoice" && Object.keys(changes).some((k) => !["notes", "due_date", "place_of_supply"].includes(k))) throw new ops.OpError("Invoices only allow notes, due_date and place_of_supply to change here. Cancel and recreate to change items or amounts; payments go through record_invoice_payment.");
+    if (["Payment", "StockMovement", "SiteCheckin"].includes(entity)) throw new ops.OpError(`${entity} records are a register and are not edited. ${entity === "Payment" ? "Use remove_invoice_payment and record it again." : ""}`.trim());
+    if (entity === "Payroll" && ["basic", "net_pay", "allowances", "overtime_amount", "deductions", "advance"].some((k) => k in changes)) throw new ops.OpError("Use edit_payroll so net pay is worked out again.");
+    if (entity === "Expense" && "category_name" in changes) throw new ops.OpError("Use update_expense to change the category.");
     return E[entity].update(id, changes);
   });
   tool("delete_record", "Delete a record", "Permanently delete one record. Invoices cannot be deleted, cancel them. Needs confirm true after the user agrees.", { entity: entityName, id: z.string(), confirm: z.boolean() }, RISKY, async ({ entity, id, confirm }) => {
     if (!confirm) throw new ops.OpError("Ask the user first, then call again with confirm true.");
     if (entity === "Invoice") throw new ops.OpError("Invoices are cancelled, not deleted. Use cancel_invoice.");
+    if (entity === "Payment") throw new ops.OpError("Use remove_invoice_payment so the invoice balance is corrected.");
+    if (entity === "StockMovement") throw new ops.OpError("Stock register lines are not deleted. Use adjust_stock to correct stock.");
+    if (entity === "AppUser") throw new ops.OpError("Switch the login off with save_login (active false).");
     const r = await E[entity].get(id);
     await E[entity].delete(id);
     return { deleted: entity, id, name: r.name || r.title || r.invoice_number || "" };
@@ -136,14 +143,15 @@ export function buildServer() {
     employment_type: z.enum(["full_time", "contract", "part_time"]).optional(), monthly_salary: money.optional(), daily_wage: money.optional(), status: z.enum(["active", "inactive"]).optional(), notes: z.string().optional(),
   }, WRITE, ops.upsertStaff);
   tool("list_staff", "List staff", "Employees with role, pay and status.", { include_inactive: z.boolean().optional() }, READ, async ({ include_inactive }) => (await E.Staff.filter({}, { sort: "name", limit: 2000 })).filter((s) => include_inactive || s.status !== "inactive").map((s) => ({ id: s.id, name: s.name, role: s.role, phone: s.phone, monthly_salary: s.monthly_salary, daily_wage: s.daily_wage, status: s.status })));
-  tool("mark_attendance", "Mark attendance", "Mark one day for several staff. Use for today or to backfill a paper register day by day. overwrite false keeps days already marked.", {
+  tool("mark_attendance", "Mark attendance", "Mark one day for several staff. Use for today or to backfill a paper register day by day. everyone_else: present marks all other active staff present. overwrite false keeps days already marked.", {
     date: date, entries: z.array(z.object({ staff: ref("Staff"), status: z.enum(["present", "absent", "half_day", "leave"]), check_in: z.string().optional(), check_out: z.string().optional(), overtime_hours: z.number().optional(), notes: z.string().optional() })).min(1),
     overwrite: z.boolean().optional(),
+    everyone_else: z.enum(["present", "absent", "half_day", "leave"]).optional().describe("mark every other active staff member with this status, e.g. present"),
   }, WRITE, ops.markAttendance);
   tool("attendance_report", "Attendance report", "Per person for a month: present, half days, leave, absent, payable days and pay so far.", { month: month.optional(), staff: z.string().optional() }, READ, ops.attendanceReport);
   tool("run_payroll", "Payroll", "Work out pay for a month from attendance less advances. generate true saves draft payroll records.", { month, generate: z.boolean().optional() }, WRITE, ops.payroll);
   tool("mark_payroll_paid", "Mark salary paid", "Mark one person's payroll for a month as paid.", { month, staff: ref("Staff"), paid_date: date.optional() }, WRITE, ops.markPayrollPaid);
-  tool("pay_staff", "Pay staff or give advance", "Record salary, advance, bonus or other money given to staff.", { staff: ref("Staff"), amount: z.number().positive(), type: z.enum(["salary", "advance", "bonus", "other"]).optional(), date: date.optional(), mode: z.string().optional(), month: month.optional(), reference: z.string().optional(), notes: z.string().optional() }, WRITE, ops.staffPayment);
+  tool("pay_staff", "Pay staff or give advance", "Record salary, advance, bonus, overtime, reimbursement or other money given to staff.", { staff: ref("Staff"), amount: z.number().positive(), type: z.enum(["salary", "advance", "bonus", "overtime", "reimbursement", "other"]).optional(), date: date.optional(), mode: z.string().optional(), month: month.optional(), reference: z.string().optional(), notes: z.string().optional() }, WRITE, ops.staffPayment);
 
   /* Expenses */
   tool("add_expenses", "Add expenses", "Add one or many expenses (from bills, vouchers, a cash book). New categories are created.", {
@@ -185,6 +193,24 @@ export function buildServer() {
   /* Logins */
   tool("list_logins", "List logins", "Who can log in, their role and last login. PINs are never shown.", {}, READ, () => ops.listUsers());
   tool("save_login", "Create or change a login", "Create a login (mobile + 4-digit PIN), reset a PIN, change role, or switch it off (active false). id can be the login id or phone.", { id: z.string().optional(), name: z.string().optional(), phone: z.string().optional(), role: z.enum(["owner", "supervisor", "staff", "contractor"]).optional(), pin: z.string().regex(/^\d{4}$/).optional(), staff: z.string().optional(), contractor: z.string().optional(), active: z.boolean().optional() }, WRITE, ops.upsertLogin);
+
+  /* Added after audit */
+  tool("list_parties", "List clients", "Clients with invoice count, billed amount, balance and credit limit check.", { include_inactive: z.boolean().optional() }, READ, ops.listParties);
+  tool("save_supplier", "Add or edit a supplier", "Create a supplier, or update one by id.", { id: z.string().optional(), name: z.string().optional(), contact_person: z.string().optional(), phone: z.string().optional(), email: z.string().optional(), gstin: z.string().optional(), city: z.string().optional(), state: z.string().optional(), materials_supplied: z.string().optional(), payment_terms: z.string().optional(), status: z.enum(["active", "inactive"]).optional(), notes: z.string().optional() }, WRITE, ops.upsertSupplier);
+  tool("list_suppliers", "List suppliers", "Suppliers with what they supply and payment terms.", { include_inactive: z.boolean().optional() }, READ, ops.listSuppliers);
+  tool("stock_movements", "Stock register", "Stock in, out and corrections, for one product or all, between dates.", { product: z.string().optional(), type: z.enum(["in", "out", "adjustment"]).optional(), from: date.optional(), to: date.optional(), limit: z.number().int().max(1000).optional() }, READ, ops.stockMovements);
+  tool("save_eway_bill", "Add or edit an e-way bill", "Record an e-way bill and link it to an invoice. Validity is 1 day per 200 km. id is the bill id or number when editing.", { id: z.string().optional(), ewb_number: z.string().optional(), invoice: z.string().optional(), generated_date: date.optional(), vehicle_number: z.string().optional(), transporter_name: z.string().optional(), transporter_id: z.string().optional(), from_place: z.string().optional(), to_place: z.string().optional(), distance_km: z.number().optional(), goods_value: money.optional(), party_name: z.string().optional(), notes: z.string().optional() }, WRITE, ops.saveEwayBill);
+  tool("cancel_eway_bill", "Cancel an e-way bill", "Cancel an e-way bill and unlink it from its invoice.", { eway_bill: z.string().describe("bill number or id") }, RISKY, ops.cancelEwayBill);
+  tool("list_eway_bills", "List e-way bills", "E-way bills with validity; expired true when past valid_until.", { status: z.enum(["active", "cancelled"]).optional(), from: date.optional(), to: date.optional() }, READ, ops.listEwayBills);
+  tool("sales_report", "Sales and GST report", "Invoices between dates grouped by month, day or party: taxable value, CGST, SGST, IGST, total, received, and value by GST rate. Use for GST returns and sales trends.", { from: date.optional(), to: date.optional(), group: z.enum(["month", "day", "party"]).optional() }, READ, ops.salesReport);
+  tool("remove_invoice_payment", "Remove a payment", "Delete a wrong payment and correct the invoice balance. Get payment_id from get_invoice. Ask the user first.", { payment_id: z.string() }, RISKY, ops.removeInvoicePayment);
+  tool("edit_payroll", "Edit a salary sheet", "Change allowances, overtime, deductions or advance on a draft payroll; net pay is worked out again.", { month, staff: ref("Staff"), allowances: money.optional(), overtime_amount: money.optional(), deductions: money.optional(), advance: money.optional(), notes: z.string().optional() }, WRITE, ops.editPayroll);
+  tool("staff_ledger", "Staff ledger", "One person's month-by-month earned, paid and due, with recent payments.", { staff: ref("Staff") }, READ, ops.staffLedger);
+  tool("update_expense", "Edit an expense", "Change an expense, including its category by name.", { id: z.string(), date: date.optional(), description: z.string().optional(), category: z.string().optional(), amount: z.number().positive().optional(), paid_to: z.string().optional(), mode: z.string().optional(), reference: z.string().optional(), notes: z.string().optional() }, WRITE, ops.updateExpense);
+  tool("update_contractor_job", "Edit or finish a contractor job", "Change rate, planned quantity or scope, or set status done when the job is finished.", { job: z.string().optional(), contractor: z.string().optional(), site: z.string().optional(), rate: money.optional(), planned_qty: z.number().optional(), scope: z.string().optional(), status: z.enum(["active", "done"]).optional(), start_date: date.optional() }, WRITE, ops.updateContractorJob);
+  tool("contractor_detail", "Contractor detail", "One contractor's jobs, work log and payments, with earned, paid and due.", { contractor: ref("Contractor") }, READ, ops.contractorDetail);
+  tool("team_board", "Team board", "Which staff and contractors are at which active site, who is free, and sites with no one.", {}, READ, () => ops.teamBoard());
+  tool("location_consents", "Location consents", "Who has agreed to location use at check-in, and when.", {}, READ, () => ops.consentList());
 
   return s;
 }

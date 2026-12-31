@@ -1,7 +1,7 @@
 // Business operations with the same rules as the app. Used by the MCP server (owner rights).
 import { entities as E, entityCounts } from "./store.js";
 import { computeTotals, lineAmount, nextInvoiceNumber } from "../src/lib/invoice.js";
-import { attendanceSummary, monthlyEarning } from "../src/lib/payroll.js";
+import { attendanceSummary, buildMonthlyLedger, monthlyEarning } from "../src/lib/payroll.js";
 import { STAGES, PRIORITIES, PENDING_TYPES, SITE_ROLES, daysBetween, isOpenIssue, isOverdue, siteHealth } from "../src/lib/sites.js";
 import { PAY_BASIS, jobProgress, ledger, logAmount, rateText } from "../src/lib/contractors.js";
 import { dayStatus, distanceM, parseLocation, DEFAULT_RADIUS, DEFAULT_START } from "../src/lib/geo.js";
@@ -70,6 +70,7 @@ export async function overview() {
     invoices_this_month: live.filter((i) => String(i.invoice_date).startsWith(month)).length,
     receivable: due.reduce((s, i) => s + n(i.total) - n(i.paid_amount), 0),
     overdue_invoices: due.filter((i) => i.due_date && i.due_date < today).map((i) => ({ number: i.invoice_number, party: i.party_name, balance: n(i.total) - n(i.paid_amount), due_date: i.due_date })),
+    stock_value: Math.round(products.reduce((t, p) => t + n(p.stock_qty) * n(p.purchase_price), 0)),
     low_stock: products.filter((p) => p.status !== "inactive" && n(p.stock_qty) <= n(p.min_stock)).map((p) => ({ name: p.name, stock: n(p.stock_qty), min: n(p.min_stock), unit: p.unit })),
     staff_active: staff.filter((s) => s.status !== "inactive").length,
     attendance_marked_today: att.length,
@@ -265,8 +266,14 @@ export async function upsertStaff(input) {
 }
 
 const ATT = ["present", "absent", "half_day", "leave"];
-export async function markAttendance({ date, entries = [], overwrite = true }) {
+export async function markAttendance({ date, entries = [], overwrite = true, everyone_else }) {
   const d = dateOk(date);
+  if (everyone_else) {
+    const named = new Set();
+    for (const e of entries) named.add((await person(e.staff)).id);
+    const rest = (await E.Staff.filter({}, ALL)).filter((s) => s.status !== "inactive" && !named.has(s.id) && (!s.join_date || s.join_date <= d));
+    entries = [...entries, ...rest.map((s) => ({ staff: s.id, status: everyone_else }))];
+  }
   if (!entries.length) fail("Give at least one entry");
   const existing = await E.Attendance.filter({ date: d }, ALL);
   const out = [];
@@ -326,7 +333,7 @@ export async function markPayrollPaid({ month, staff, paid_date }) {
 export async function staffPayment({ staff, amount, type = "salary", date, mode = "cash", month, reference = "", notes = "" }) {
   const s = await person(staff);
   if (n(amount) <= 0) fail("Amount must be above zero");
-  if (!["salary", "advance", "bonus", "other"].includes(type)) fail("type must be salary, advance, bonus or other");
+  if (!["salary", "advance", "bonus", "overtime", "reimbursement", "other"].includes(type)) fail("type must be salary, advance, bonus, overtime, reimbursement or other");
   const d = dateOk(date);
   return E.StaffPayment.create({ staff_id: s.id, staff_name: s.name, amount: n(amount), type, date: d, mode, month: month ? monthOk(month) : d.slice(0, 7), reference, notes });
 }
@@ -734,4 +741,189 @@ export async function upsertLogin({ id, name, phone, role, pin, staff, contracto
 
 export async function counts() {
   return entityCounts();
+}
+
+/* ---------- Added after audit: suppliers, e-way bills, reports, ledgers, edits ---------- */
+
+export async function listParties({ include_inactive = false } = {}) {
+  const [parties, inv] = await Promise.all([E.Party.filter({}, { ...ALL, sort: "name" }), E.Invoice.filter({}, ALL)]);
+  return parties
+    .filter((p) => include_inactive || p.status !== "inactive")
+    .map((p) => {
+      const mine = inv.filter((i) => i.party_id === p.id && i.status !== "cancelled");
+      const billed = mine.reduce((s, i) => s + n(i.total), 0);
+      const paid = mine.reduce((s, i) => s + n(i.paid_amount), 0);
+      return { id: p.id, name: p.name, city: p.city, phone: p.phone, gstin: p.gstin, invoices: mine.length, billed, balance: n(p.opening_balance) + billed - paid, credit_limit: n(p.credit_limit) || null, over_limit: n(p.credit_limit) > 0 && n(p.opening_balance) + billed - paid > n(p.credit_limit) };
+    });
+}
+
+export async function upsertSupplier(input) {
+  const { id, ...f } = input;
+  const data = clean(f);
+  if (id) return E.Supplier.update((await resolve("Supplier", id, { label: "supplier" })).id, data);
+  if (!String(f.name || "").trim()) fail("Supplier name is required");
+  const dup = (await E.Supplier.filter({}, ALL)).find((s) => s.name.toLowerCase() === f.name.trim().toLowerCase());
+  if (dup) fail(`Supplier already exists: ${dup.name} (id ${dup.id}). Pass its id to update it.`);
+  return E.Supplier.create({ status: "active", ...data, name: f.name.trim() });
+}
+
+export async function listSuppliers({ include_inactive = false } = {}) {
+  return (await E.Supplier.filter({}, { ...ALL, sort: "name" })).filter((s) => include_inactive || s.status !== "inactive");
+}
+
+export async function stockMovements({ product, from, to, type, limit = 100 } = {}) {
+  const q = {};
+  if (product) q.product_id = (await resolve("Product", product, { label: "product" })).id;
+  if (type) q.type = type;
+  if (from || to) q.date = clean({ $gte: from, $lte: to });
+  const rows = await E.StockMovement.filter(q, { sort: "-date", limit: Math.min(n(limit) || 100, 1000) });
+  return rows.map((m) => ({ date: m.date, product: m.product_name, type: m.type, quantity: m.quantity, unit: m.unit, reference: m.reference, party: m.party_name, notes: m.notes }));
+}
+
+const addDays = (iso, days) => {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+
+export async function saveEwayBill(input) {
+  const { id, invoice, ...f } = input;
+  const existing = id ? await resolve("EWayBill", id, { field: "ewb_number", label: "e-way bill" }) : null;
+  if (!existing && !String(f.ewb_number || "").trim()) fail("Give the e-way bill number");
+  const inv = invoice ? await findInvoice(invoice) : null;
+  const generated = dateOk(f.generated_date || existing?.generated_date);
+  const km = f.distance_km != null ? n(f.distance_km) : n(existing?.distance_km);
+  const data = clean({
+    ...f, generated_date: generated, distance_km: km,
+    goods_value: f.goods_value != null ? n(f.goods_value) : inv ? n(inv.total) : undefined,
+    valid_until: addDays(generated, Math.max(1, Math.ceil(km / 200))),
+    invoice_id: inv?.id, invoice_number: inv?.invoice_number, party_name: f.party_name || inv?.party_name,
+  });
+  if (existing?.invoice_id && inv && existing.invoice_id !== inv.id) await E.Invoice.update(existing.invoice_id, { eway_bill_number: "" }).catch(() => {});
+  const saved = existing ? await E.EWayBill.update(existing.id, data) : await E.EWayBill.create({ status: "active", ...data });
+  if (saved.invoice_id) await E.Invoice.update(saved.invoice_id, { eway_bill_number: saved.ewb_number });
+  return saved;
+}
+
+export async function cancelEwayBill({ eway_bill }) {
+  const b = await resolve("EWayBill", eway_bill, { field: "ewb_number", label: "e-way bill" });
+  await E.EWayBill.update(b.id, { status: "cancelled" });
+  if (b.invoice_id) await E.Invoice.update(b.invoice_id, { eway_bill_number: "" }).catch(() => {});
+  return { cancelled: b.ewb_number };
+}
+
+export async function listEwayBills({ status, from, to } = {}) {
+  const q = {};
+  if (status) q.status = status;
+  if (from || to) q.generated_date = clean({ $gte: from, $lte: to });
+  const today = todayISO();
+  return (await E.EWayBill.filter(q, { ...ALL, sort: "-generated_date" })).map((b) => ({ ...b, expired: b.status === "active" && b.valid_until && b.valid_until < today }));
+}
+
+export async function salesReport({ from, to, group = "month" } = {}) {
+  const q = { invoice_date: clean({ $gte: from, $lte: to }) };
+  const rows = (await E.Invoice.filter(q, { ...ALL, sort: "invoice_date" })).filter((i) => i.status !== "cancelled");
+  const key = (i) => (group === "party" ? i.party_name : group === "day" ? i.invoice_date : String(i.invoice_date).slice(0, 7));
+  const groups = {};
+  for (const i of rows) {
+    const g = (groups[key(i)] ||= { invoices: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, total: 0, received: 0 });
+    g.invoices += 1;
+    g.taxable = r2(g.taxable + n(i.taxable_value));
+    g.cgst = r2(g.cgst + n(i.cgst));
+    g.sgst = r2(g.sgst + n(i.sgst));
+    g.igst = r2(g.igst + n(i.igst));
+    g.total += n(i.total);
+    g.received += n(i.paid_amount);
+  }
+  const byRate = {};
+  rows.forEach((i) => (i.items || []).forEach((l) => (byRate[`${n(l.gst_rate)}%`] = r2((byRate[`${n(l.gst_rate)}%`] || 0) + n(l.amount)))));
+  const sum = (k) => r2(Object.values(groups).reduce((s, g) => s + g[k], 0));
+  return { from: from || "start", to: to || "today", group, totals: { invoices: rows.length, taxable: sum("taxable"), cgst: sum("cgst"), sgst: sum("sgst"), igst: sum("igst"), total: sum("total"), received: sum("received") }, line_value_by_gst_rate: byRate, rows: groups };
+}
+
+export async function editPayroll({ month, staff, allowances, overtime_amount, deductions, advance, notes }) {
+  const m = monthOk(month);
+  const s = await person(staff);
+  const [rec] = await E.Payroll.filter({ month: m, staff_id: s.id }, { limit: 1 });
+  if (!rec) fail(`No payroll for ${s.name} in ${m}. Run payroll with generate first.`);
+  if (rec.status === "paid") fail("This salary is already marked paid. Record extra money with pay_staff.");
+  const next = { allowances: allowances ?? rec.allowances, overtime_amount: overtime_amount ?? rec.overtime_amount, deductions: deductions ?? rec.deductions, advance: advance ?? rec.advance };
+  const net = n(rec.basic) + n(next.allowances) + n(next.overtime_amount) - n(next.deductions) - n(next.advance);
+  return E.Payroll.update(rec.id, clean({ ...Object.fromEntries(Object.entries(next).map(([k, v]) => [k, n(v)])), net_pay: Math.max(0, net), notes }));
+}
+
+export async function staffLedger({ staff }) {
+  const s = await person(staff);
+  const [att, pay, pmt] = await Promise.all([E.Attendance.filter({ staff_id: s.id }, ALL), E.Payroll.filter({ staff_id: s.id }, ALL), E.StaffPayment.filter({ staff_id: s.id }, { ...ALL, sort: "-date" })]);
+  const rows = buildMonthlyLedger(s, att, pay, pmt).map(({ sheet, ...r }) => ({ ...r, payroll_status: sheet?.status || "none" }));
+  return { staff: s.name, monthly_salary: n(s.monthly_salary), daily_wage: n(s.daily_wage), balance_due: rows.reduce((t, r) => t + r.due, 0), months: rows, recent_payments: pmt.slice(0, 20).map((p) => ({ date: p.date, amount: p.amount, type: p.type, mode: p.mode, month: p.month })) };
+}
+
+export async function updateExpense({ id, category, ...f }) {
+  const e = await E.Expense.get(id);
+  const data = clean({ ...f, amount: f.amount != null ? n(f.amount) : undefined, date: f.date ? dateOk(f.date) : undefined });
+  if (category) {
+    const cats = await E.ExpenseCategory.filter({}, ALL);
+    let c = cats.find((x) => x.name.toLowerCase() === String(category).toLowerCase());
+    if (!c) c = await E.ExpenseCategory.create({ name: String(category).trim(), status: "active" });
+    Object.assign(data, { category_id: c.id, category_name: c.name });
+  }
+  return E.Expense.update(e.id, data);
+}
+
+export async function removeInvoicePayment({ payment_id }) {
+  const p = await E.Payment.get(payment_id);
+  const inv = await E.Invoice.get(p.invoice_id);
+  await E.Payment.delete(p.id);
+  const paid = Math.max(0, n(inv.paid_amount) - n(p.amount));
+  const status = inv.status === "cancelled" ? "cancelled" : paid >= n(inv.total) - 0.5 ? "paid" : paid > 0 ? "partial" : "unpaid";
+  return invSummary(await E.Invoice.update(inv.id, { paid_amount: paid, status }));
+}
+
+export async function updateContractorJob({ job, contractor, site, rate, planned_qty, scope, status, start_date }) {
+  const j = await findJob({ job, contractor, site }).catch(async (e) => {
+    if (job) throw e;
+    const c = await findContractor(contractor);
+    const q = { contractor_id: c.id };
+    if (site) q.site_id = (await findSite(site)).id;
+    const all = await E.ContractorJob.filter(q, ALL);
+    if (all.length === 1) return all[0];
+    throw e;
+  });
+  const data = clean({ rate: rate != null ? n(rate) : undefined, planned_qty: planned_qty != null ? n(planned_qty) : undefined, scope, start_date: start_date ? dateOk(start_date) : undefined, status: status ? (["active", "done"].includes(status) ? status : fail("status must be active or done")) : undefined });
+  if (status === "done") data.end_date = todayISO();
+  const saved = await E.ContractorJob.update(j.id, data);
+  return { job_id: saved.id, contractor: saved.contractor_name, site: saved.site_name, rate: rateText(saved), status: saved.status };
+}
+
+export async function contractorDetail({ contractor }) {
+  const c = await findContractor(contractor);
+  const [jobs, logs, pays] = await Promise.all([E.ContractorJob.filter({ contractor_id: c.id }, ALL), E.ContractorLog.filter({ contractor_id: c.id }, { ...ALL, sort: "-date" }), E.ContractorPayment.filter({ contractor_id: c.id }, { ...ALL, sort: "-date" })]);
+  return {
+    ...c, ...ledger(jobs, logs, pays),
+    jobs: jobs.map((j) => {
+      const p = jobProgress(j, logs);
+      const paid = pays.filter((x) => x.job_id === j.id).reduce((t, x) => t + n(x.amount), 0);
+      return { job_id: j.id, site: j.site_name, basis: j.basis, rate: rateText(j), scope: j.scope, status: j.status, done: p.doneLabel, earned: p.earned, paid, due: p.earned - paid };
+    }),
+    work_log: logs.slice(0, 50).map((l) => ({ id: l.id, date: l.date, site: l.site_name, days: l.days, sqft: l.sqft, percent: l.percent, amount: l.amount, workers: l.workers, note: l.note })),
+    payments: pays.slice(0, 50).map((p) => ({ id: p.id, date: p.date, amount: p.amount, type: p.type, mode: p.mode, site: p.site_name })),
+  };
+}
+
+export async function teamBoard() {
+  const [staff, team, sites, jobs, contractors] = await Promise.all([E.Staff.filter({}, { ...ALL, sort: "name" }), E.SiteAssignment.filter({ active: true }, ALL), E.Site.filter({ status: "active" }, ALL), E.ContractorJob.filter({}, ALL), E.Contractor.filter({}, { ...ALL, sort: "name" })]);
+  const active = new Set(sites.map((s) => s.id));
+  const live = team.filter((a) => active.has(a.site_id));
+  const crews = jobs.filter((j) => j.status !== "done" && active.has(j.site_id));
+  return {
+    staff: staff.filter((s) => s.status !== "inactive").map((s) => ({ name: s.name, role: s.role, sites: live.filter((a) => a.staff_id === s.id).map((a) => `${a.site_name} (${a.role})`) })),
+    not_on_any_site: staff.filter((s) => s.status !== "inactive" && !live.some((a) => a.staff_id === s.id)).map((s) => s.name),
+    sites_with_no_team: sites.filter((s) => !live.some((a) => a.site_id === s.id) && !crews.some((j) => j.site_id === s.id)).map((s) => s.name),
+    contractors: contractors.filter((c) => c.status !== "inactive").map((c) => ({ name: c.name, trade: c.trade, working_at: crews.filter((j) => j.contractor_id === c.id).map((j) => `${j.site_name} (${rateText(j)})`) })),
+  };
+}
+
+export async function consentList() {
+  return (await E.TrackingConsent.filter({}, { ...ALL, sort: "-at" })).map((c) => ({ person: c.person_name, type: c.person_type, agreed_at: c.at }));
 }
