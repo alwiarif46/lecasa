@@ -1,0 +1,119 @@
+// Sample records so the app opens populated. All names and numbers are made up.
+import { todayISO } from "@/lib/format";
+import { computeTotals, lineAmount } from "@/lib/invoice";
+
+const pad = (n) => String(n).padStart(2, "0");
+let n = 0;
+const rec = (data, date) => {
+  n += 1;
+  const stamp = `${date || todayISO()}T09:${pad(n % 60)}:00.000Z`;
+  return { id: `seed${n}`, created_date: stamp, updated_date: stamp, created_by_id: "local-owner", ...data };
+};
+
+function monthKey(offset) {
+  const d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() + offset);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+}
+
+export function seedData() {
+  n = 0;
+  const today = todayISO();
+  const thisMonth = monthKey(0);
+  const lastMonth = monthKey(-1);
+
+  const parties = [
+    rec({ name: "Shreeji Interiors", contact_person: "Mehul Shah", phone: "98250 55501", gstin: "24ABCDE1234F1Z5", billing_address: "12 Ring Road", city: "Surat", state: "Gujarat", pincode: "395002", credit_limit: 300000, opening_balance: 0, status: "active" }),
+    rec({ name: "Greenfield Builders", contact_person: "Asif Lone", phone: "94190 55502", gstin: "01AAFCG5521K1Z2", billing_address: "Rajbagh", city: "Srinagar", state: "Jammu and Kashmir", pincode: "190008", credit_limit: 500000, opening_balance: 0, status: "active" }),
+    rec({ name: "Kapoor Residence", contact_person: "Ritu Kapoor", phone: "98110 55503", billing_address: "Sector 50", city: "Noida", state: "Uttar Pradesh", pincode: "201301", status: "active" }),
+  ];
+  const suppliers = [
+    rec({ name: "Veka Profiles Pvt Ltd", contact_person: "Sales desk", phone: "22400 55504", gstin: "27AACCV1234L1Z9", city: "Mumbai", state: "Maharashtra", materials_supplied: "UPVC profiles, steel reinforcement", payment_terms: "Net 30", status: "active" }),
+    rec({ name: "ClearView Glass", contact_person: "Imran Bhat", phone: "94191 55505", city: "Jammu", state: "Jammu and Kashmir", materials_supplied: "Toughened and DGU glass", payment_terms: "Net 15", status: "active" }),
+  ];
+  const products = [
+    rec({ name: "UPVC Profile 60mm White", sku: "PRF-60W", category: "UPVC Profile", unit: "mtr", hsn_code: "3916", gst_rate: 18, purchase_price: 210, selling_price: 290, stock_qty: 820, min_stock: 300, location: "Rack A1", status: "active" }),
+    rec({ name: "Toughened Glass 5mm", sku: "GLS-5T", category: "Glass", unit: "sqft", hsn_code: "7007", gst_rate: 18, purchase_price: 68, selling_price: 95, stock_qty: 140, min_stock: 200, location: "Bay 2", status: "active" }),
+    rec({ name: "Multipoint Lock Set", sku: "HW-MPL", category: "Hardware", unit: "set", hsn_code: "8301", gst_rate: 18, purchase_price: 1150, selling_price: 1650, stock_qty: 34, min_stock: 20, location: "Rack C3", status: "active" }),
+    rec({ name: "Sliding Window 4x5 ft", sku: "FW-SL45", category: "Finished Window", unit: "pcs", hsn_code: "3925", gst_rate: 18, purchase_price: 7200, selling_price: 10400, stock_qty: 12, min_stock: 4, location: "Dispatch", status: "active" }),
+    rec({ name: "Casement Door 7x3 ft", sku: "FD-CS73", category: "Finished Door", unit: "pcs", hsn_code: "3925", gst_rate: 18, purchase_price: 13800, selling_price: 19500, stock_qty: 5, min_stock: 2, location: "Dispatch", status: "active" }),
+  ];
+
+  const mkInvoice = (number, party, date, lines, paid) => {
+    const items = lines.map(([p, qty]) => ({
+      product_id: p.id, description: p.name, hsn_code: p.hsn_code, qty, unit: p.unit, rate: p.selling_price, gst_rate: p.gst_rate,
+    }));
+    const t = computeTotals(items, 0, "intra");
+    return rec({
+      invoice_number: number, party_id: party.id, party_name: party.name, party_gstin: party.gstin || "",
+      party_address: [party.billing_address, party.city, party.state, party.pincode].filter(Boolean).join(", "),
+      invoice_date: date, due_date: date, place_of_supply: party.state, tax_mode: "intra",
+      items: items.map((i) => ({ ...i, amount: lineAmount(i) })),
+      subtotal: t.subtotal, discount: 0, taxable_value: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: 0, total: t.total,
+      paid_amount: paid === "full" ? t.total : paid, status: paid === "full" ? "paid" : paid > 0 ? "partial" : "unpaid",
+    }, date);
+  };
+  const year = today.slice(0, 4);
+  const invoices = [
+    mkInvoice(`INV-${year}-0001`, parties[0], `${lastMonth}-08`, [[products[3], 6], [products[2], 6]], "full"),
+    mkInvoice(`INV-${year}-0002`, parties[1], `${lastMonth}-21`, [[products[4], 3], [products[1], 40]], 30000),
+    mkInvoice(`INV-${year}-0003`, parties[2], `${thisMonth}-04`, [[products[3], 2]], 0),
+    mkInvoice(`INV-${year}-0004`, parties[1], `${thisMonth}-12`, [[products[0], 120], [products[2], 4]], "full"),
+  ];
+  const payments = invoices
+    .filter((i) => i.paid_amount > 0)
+    .map((i) => rec({ invoice_id: i.id, invoice_number: i.invoice_number, party_name: i.party_name, amount: i.paid_amount, date: i.invoice_date, mode: "bank", reference: "UTR sample" }, i.invoice_date));
+
+  const staff = [
+    rec({ name: "Bilal Ahmad", role: "Fabricator", department: "Production", phone: "70060 55506", join_date: "2025-04-01", employment_type: "full_time", monthly_salary: 18000, daily_wage: 0, status: "active" }),
+    rec({ name: "Sanjay Kumar", role: "Fitter", department: "Installation", phone: "70060 55507", join_date: "2025-09-15", employment_type: "full_time", monthly_salary: 16000, daily_wage: 0, status: "active" }),
+    rec({ name: "Faisal Mir", role: "Helper", department: "Production", phone: "70060 55508", join_date: "2026-02-01", employment_type: "contract", monthly_salary: 0, daily_wage: 550, status: "active" }),
+  ];
+
+  const attendance = [];
+  const pattern = { 0: { 9: "leave", 17: "half_day" }, 1: { 5: "absent" }, 2: { 11: "absent", 12: "absent" } };
+  for (const month of [lastMonth, thisMonth]) {
+    const days = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate();
+    for (let d = 1; d <= days; d += 1) {
+      const date = `${month}-${pad(d)}`;
+      if (date >= today) break;
+      if (new Date(`${date}T00:00:00Z`).getUTCDay() === 0) continue;
+      staff.forEach((s, i) => {
+        attendance.push(rec({ staff_id: s.id, staff_name: s.name, date, status: pattern[i][d] || "present", overtime_hours: 0 }, date));
+      });
+    }
+  }
+
+  const payroll = staff.map((s) => {
+    const basic = s.monthly_salary || s.daily_wage * 24;
+    return rec({ staff_id: s.id, staff_name: s.name, month: lastMonth, days_present: 25, days_payable: 30, basic, allowances: 0, overtime_amount: 0, deductions: 0, advance: 0, net_pay: basic, status: "paid", paid_date: `${thisMonth}-05` }, `${thisMonth}-05`);
+  });
+  const staffPayments = [
+    rec({ staff_id: staff[0].id, staff_name: staff[0].name, amount: 3000, date: `${thisMonth}-10`, type: "advance", mode: "cash", month: thisMonth, reference: "Voucher 18" }, `${thisMonth}-10`),
+  ];
+
+  const categories = ["Electricity", "Machine maintenance", "Transport", "Tea and canteen"].map((name) => rec({ name, status: "active" }));
+  const expenseRows = [
+    ["Electricity", "Factory power bill", 14250, "JKPDD", "bank", 3],
+    ["Machine maintenance", "Welding machine service", 4800, "Ali Engineering", "upi", 6],
+    ["Transport", "Delivery to Rajbagh site", 2200, "Local tempo", "cash", 12],
+    ["Tea and canteen", "Staff tea, first half", 1650, "Canteen", "cash", 15],
+    ["Machine maintenance", "Cutting blades", 2600, "Tool House", "upi", 18],
+    ["Transport", "Glass pickup from Jammu", 6500, "Highway carriers", "bank", 20],
+  ];
+  const expenses = expenseRows
+    .map(([cat, description, amount, paid_to, mode, day]) => {
+      const date = `${thisMonth}-${pad(day)}`;
+      if (date > today) return null;
+      const c = categories.find((x) => x.name === cat);
+      return rec({ date, description, category_id: c.id, category_name: c.name, amount, paid_to, mode }, date);
+    })
+    .filter(Boolean);
+
+  return {
+    Party: parties, Supplier: suppliers, Product: products, Invoice: invoices, Payment: payments,
+    StockMovement: [], EWayBill: [], Staff: staff, Attendance: attendance, Payroll: payroll,
+    StaffPayment: staffPayments, ExpenseCategory: categories, Expense: expenses,
+  };
+}

@@ -1,0 +1,72 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --background: 40 20% 97%;
+  --foreground: 220 20% 10%;
+  --card: 0 0% 100%;
+  --popover: 0 0% 100%;
+  --muted: 40 14% 93%;
+  --muted-foreground: 220 8% 42%;
+  --border: 40 10% 86%;
+  --input: 40 10% 84%;
+  --ring: 18 62% 46%;
+  --primary: 220 24% 12%;
+  --primary-foreground: 0 0% 100%;
+  --destructive: 0 70% 46%;
+  --destructive-foreground: 0 0% 100%;
+  --ink: 220 24% 12%;
+  --paper: 40 30% 97%;
+  --clay: 18 62% 46%;
+  --chart-1: 18 62% 46%;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --background: 220 18% 8%;
+    --foreground: 40 20% 94%;
+    --card: 220 16% 12%;
+    --popover: 220 16% 12%;
+    --muted: 220 12% 17%;
+    --muted-foreground: 220 8% 65%;
+    --border: 220 10% 22%;
+    --input: 220 10% 26%;
+    --primary: 40 20% 94%;
+    --primary-foreground: 220 24% 10%;
+    --ink: 220 24% 5%;
+    --clay: 18 70% 58%;
+    --chart-1: 18 70% 58%;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: 220 18% 8%;
+  --foreground: 40 20% 94%;
+  --card: 220 16% 12%;
+  --popover: 220 16% 12%;
+  --muted: 220 12% 17%;
+  --muted-foreground: 220 8% 65%;
+  --border: 220 10% 22%;
+  --input: 220 10% 26%;
+  --primary: 40 20% 94%;
+  --primary-foreground: 220 24% 10%;
+  --ink: 220 24% 5%;
+  --clay: 18 70% 58%;
+  --chart-1: 18 70% 58%;
+}
+
+* { border-color: hsl(var(--border)); min-width: 0; }
+html, body { background: hsl(var(--background)); color: hsl(var(--foreground)); overflow-x: clip; }
+body { font-family: Manrope, system-ui, sans-serif; font-size: 15px; -webkit-font-smoothing: antialiased; }
+input, select, textarea { font-size: 16px; }
+@media (min-width: 640px) { input, select, textarea { font-size: 14px; } }
+
+@layer components {
+  .panel { @apply rounded-xl border border-border bg-card; }
+  .eyebrow { @apply text-[11px] font-semibold text-muted-foreground; }
+  .num { font-variant-numeric: tabular-nums; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

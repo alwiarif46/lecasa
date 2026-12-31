@@ -1,0 +1,26 @@
+import React from "react";
+import ReactDOM from "react-dom/client";
+import { RouterProvider, createRouter, createHashHistory } from "@tanstack/react-router";
+import "@/index.css";
+import { rootRoute, shellRoute } from "@/routes/root";
+import { Route as DashboardRoute } from "@/routes/dashboard";
+import { PartiesRoute, SuppliersRoute } from "@/routes/directory";
+import { InvoicesRoute, NewInvoiceRoute, InvoiceDetailRoute } from "@/routes/invoices";
+import { StockRoute, EwayRoute, ExpensesRoute } from "@/routes/operations";
+import { StaffRoute, StaffProfileRoute, AttendanceRoute, PayrollRoute } from "@/routes/people";
+
+const routeTree = rootRoute.addChildren([
+  shellRoute.addChildren([
+    DashboardRoute, PartiesRoute, SuppliersRoute, InvoicesRoute, NewInvoiceRoute, InvoiceDetailRoute,
+    StockRoute, EwayRoute, ExpensesRoute, StaffRoute, StaffProfileRoute, AttendanceRoute, PayrollRoute,
+  ]),
+]);
+
+// Hash URLs (#/invoices) so the app works from any folder or static host.
+const router = createRouter({ routeTree, history: createHashHistory(), defaultPreload: false });
+
+ReactDOM.createRoot(document.getElementById("root")).render(
+  <React.StrictMode>
+    <RouterProvider router={router} />
+  </React.StrictMode>
+);

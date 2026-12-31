@@ -1,0 +1,550 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { Plus, FileText, ChevronRight, ArrowLeft, Printer, IndianRupee, Trash2, Ban } from "lucide-react";
+import { toast } from "sonner";
+import { base44 } from "@/api/base44Client";
+import { page } from "@/routes/root";
+import { PageHeader, TableCard, EmptyState, SearchField, Field } from "@/components/common/small";
+import StatusPill from "@/components/common/StatusPill";
+import Picker from "@/components/common/Picker";
+import PaymentDialog from "@/components/invoices/PaymentDialog";
+import useCollection from "@/hooks/useCollection";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { formatDate, inr, todayISO } from "@/lib/format";
+import { computeTotals, lineAmount, nextInvoiceNumber } from "@/lib/invoice";
+
+export const InvoicesRoute = page("/invoices", InvoicesPage);
+export const NewInvoiceRoute = page("/invoices/new", NewInvoicePage);
+export const InvoiceDetailRoute = page("/invoices/$invoiceId", InvoiceDetailPage);
+
+const list = (page) => (Array.isArray(page) ? page : page?.items ?? []);
+
+// Totals units sold per product, so two rows of the same item deduct both.
+function groupByProduct(rows) {
+  const map = new Map();
+  rows.forEach((row) => {
+    if (!row.product_id) return;
+    const line = map.get(row.product_id) || { qty: 0, unit: row.unit };
+    line.qty += Number(row.qty) || 0;
+    map.set(row.product_id, line);
+  });
+  return map;
+}
+
+/* ---------- List ---------- */
+
+function InvoicesPage() {
+  const { items, loading } = useCollection("Invoice", { limit: 1000, sort: "-invoice_date" });
+  const [search, setSearch] = useState("");
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((i) => [i.invoice_number, i.party_name, i.status].filter(Boolean).join(" ").toLowerCase().includes(q));
+  }, [items, search]);
+
+  const live = items.filter((i) => i.status !== "cancelled");
+  const billed = live.reduce((s, i) => s + (Number(i.total) || 0), 0);
+  const collected = live.reduce((s, i) => s + (Number(i.paid_amount) || 0), 0);
+  const outstanding = Math.max(0, billed - collected);
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Billing"
+        title="Invoices"
+        description="GST invoices for every door and window order."
+        actions={<Button asChild className="gap-1.5"><Link to="/invoices/new"><Plus className="h-4 w-4" /> New invoice</Link></Button>}
+      />
+      <div className="mb-5 flex flex-wrap items-center gap-x-8 gap-y-3">
+        <div><p className="eyebrow">Billed</p><p className="num font-display text-3xl">{inr(billed)}</p></div>
+        <div className="h-8 w-px bg-border" />
+        <div><p className="eyebrow">Collected</p><p className="num font-display text-3xl">{inr(collected)}</p></div>
+        <div className="h-8 w-px bg-border" />
+        <div><p className="eyebrow">Outstanding</p><p className={`num font-display text-3xl ${outstanding ? "text-clay" : ""}`}>{inr(outstanding)}</p></div>
+        <div className="w-full sm:ml-auto sm:w-auto"><SearchField value={search} onChange={setSearch} placeholder="Search invoices" /></div>
+      </div>
+      <TableCard>
+        {loading ? (
+          <p className="px-5 py-10 text-center text-xs text-muted-foreground">Loading invoices…</p>
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            icon={FileText}
+            title={items.length ? "No invoices match your search" : "No invoices yet"}
+            description={items.length ? "Try an invoice number or party name." : "Raise your first invoice and stock is deducted automatically."}
+            action={!items.length ? <Button asChild><Link to="/invoices/new">New invoice</Link></Button> : null}
+          />
+        ) : (
+          <table className="w-full min-w-[680px] text-left">
+            <thead>
+              <tr className="border-y border-border bg-muted/40 text-[11px] text-muted-foreground">
+                <th className="px-5 py-2.5 font-semibold">Invoice</th>
+                <th className="px-5 py-2.5 font-semibold">Party</th>
+                <th className="px-5 py-2.5 font-semibold">Date</th>
+                <th className="px-5 py-2.5 text-right font-semibold">Total</th>
+                <th className="px-5 py-2.5 text-right font-semibold">Balance</th>
+                <th className="px-5 py-2.5 font-semibold">Status</th>
+                <th className="px-5 py-2.5" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {filtered.map((inv) => {
+                const balance = inv.status === "cancelled" ? 0 : Math.max(0, (Number(inv.total) || 0) - (Number(inv.paid_amount) || 0));
+                return (
+                  <tr key={inv.id} className={`hover:bg-muted/40 ${inv.status === "cancelled" ? "opacity-60" : ""}`}>
+                    <td className="px-5 py-3">
+                      <Link to="/invoices/$invoiceId" params={{ invoiceId: inv.id }} className="num text-[13px] font-semibold hover:underline">{inv.invoice_number || "—"}</Link>
+                    </td>
+                    <td className="px-5 py-3 text-[13px] text-muted-foreground">{inv.party_name}</td>
+                    <td className="num px-5 py-3 text-[13px] text-muted-foreground">{formatDate(inv.invoice_date)}</td>
+                    <td className="num px-5 py-3 text-right text-[13px] font-semibold">{inr(inv.total)}</td>
+                    <td className="num px-5 py-3 text-right text-[13px] text-muted-foreground">{balance ? inr(balance) : "—"}</td>
+                    <td className="px-5 py-3"><StatusPill label={inv.status || "unpaid"} /></td>
+                    <td className="px-3 py-1.5 text-right">
+                      <Link to="/invoices/$invoiceId" params={{ invoiceId: inv.id }} className="inline-flex rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Open invoice">
+                        <ChevronRight className="h-4 w-4" />
+                      </Link>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </TableCard>
+    </>
+  );
+}
+
+/* ---------- New ---------- */
+
+const UNITS = ["sqft", "mtr", "pcs", "kg", "set"].map((v) => ({ value: v, label: v }));
+const GST_RATES = ["0", "5", "12", "18", "28"].map((v) => ({ value: v, label: `${v}%` }));
+const blankItem = () => ({ product_id: "", description: "", hsn_code: "", qty: 1, unit: "sqft", rate: "", gst_rate: 18 });
+
+function NewInvoicePage() {
+  const navigate = useNavigate();
+  const { items: parties } = useCollection("Party", { limit: 1000, sort: "name" });
+  const { items: products } = useCollection("Product", { limit: 1000, sort: "name" });
+  const [partyId, setPartyId] = useState("");
+  const [invoiceDate, setInvoiceDate] = useState(todayISO());
+  const [dueDate, setDueDate] = useState(todayISO());
+  const [placeOfSupply, setPlaceOfSupply] = useState("");
+  const [taxMode, setTaxMode] = useState("intra");
+  const [discount, setDiscount] = useState("");
+  const [notes, setNotes] = useState("");
+  const [items, setItems] = useState([blankItem()]);
+  const [saving, setSaving] = useState(false);
+
+  const party = parties.find((p) => p.id === partyId);
+  const totals = useMemo(() => computeTotals(items, discount, taxMode), [items, discount, taxMode]);
+  const updateItem = (index, patch) => setItems((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+
+  const pickProduct = (index, productId) => {
+    const p = products.find((x) => x.id === productId);
+    if (!p) return updateItem(index, { product_id: "" });
+    updateItem(index, {
+      product_id: p.id,
+      description: p.name,
+      hsn_code: p.hsn_code || "",
+      unit: p.unit || "sqft",
+      rate: p.selling_price || "",
+      gst_rate: Number(p.gst_rate ?? 18),
+    });
+  };
+
+  const submit = async (e) => {
+    e.preventDefault();
+    const rows = items.filter((i) => i.description.trim() && Number(i.rate) > 0 && Number(i.qty) > 0);
+    if (!rows.length) {
+      toast.error("Add at least one line item with a description, quantity and rate");
+      return;
+    }
+    setSaving(true);
+    let created;
+    try {
+      const existing = list(await base44.entities.Invoice.filter({}, { sort: "-created_date", limit: 5000 }));
+      created = await base44.entities.Invoice.create({
+        invoice_number: nextInvoiceNumber(existing.map((i) => i.invoice_number)),
+        party_id: partyId,
+        party_name: party?.name || "Walk-in customer",
+        party_gstin: party?.gstin || "",
+        party_address: [party?.billing_address, party?.city, party?.state, party?.pincode].filter(Boolean).join(", "),
+        invoice_date: invoiceDate,
+        due_date: dueDate,
+        place_of_supply: placeOfSupply || party?.state || "",
+        tax_mode: taxMode,
+        items: rows.map((r) => ({ ...r, qty: Number(r.qty), rate: Number(r.rate), amount: lineAmount(r) })),
+        subtotal: totals.subtotal,
+        discount: Number(discount) || 0,
+        taxable_value: totals.taxable,
+        cgst: totals.cgst,
+        sgst: totals.sgst,
+        igst: totals.igst,
+        total: totals.total,
+        paid_amount: 0,
+        status: "unpaid",
+        notes,
+      });
+    } catch {
+      toast.error("Could not create this invoice");
+      setSaving(false);
+      return;
+    }
+
+    // Invoice is saved. Stock problems from here on are reported, never retried as a new invoice.
+    for (const [productId, line] of groupByProduct(rows)) {
+      try {
+        const product = await base44.entities.Product.get(productId);
+        await base44.entities.Product.update(productId, { stock_qty: (Number(product.stock_qty) || 0) - line.qty });
+        await base44.entities.StockMovement.create({
+          product_id: productId, product_name: product.name, type: "out", quantity: line.qty, unit: line.unit,
+          reference: created.invoice_number, party_name: party?.name || "", date: invoiceDate,
+        });
+      } catch {
+        toast.error("Invoice saved, but stock was not updated for one item. Check Stock.");
+      }
+    }
+    toast.success(`Invoice ${created.invoice_number} created`);
+    setSaving(false);
+    navigate({ to: "/invoices/$invoiceId", params: { invoiceId: created.id } });
+  };
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Billing"
+        title="New invoice"
+        description="Pick a party, add the doors and windows supplied, and the tax is worked out for you."
+        actions={<Button variant="outline" className="gap-1.5" onClick={() => navigate({ to: "/invoices" })}><ArrowLeft className="h-4 w-4" /> Back</Button>}
+      />
+      <form onSubmit={submit} className="space-y-6">
+        <div className="panel p-5">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <Field label="Party"><Picker value={partyId} onChange={setPartyId} placeholder="Walk-in customer" options={parties.map((p) => ({ value: p.id, label: p.name }))} /></Field>
+            <Field label="Invoice date"><Input id="inv-date" type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} /></Field>
+            <Field label="Due date"><Input id="inv-due" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></Field>
+            <Field label="Place of supply"><Input id="inv-pos" value={placeOfSupply} onChange={(e) => setPlaceOfSupply(e.target.value)} placeholder={party?.state || "State"} /></Field>
+            <Field label="Tax type">
+              <Picker value={taxMode} onChange={setTaxMode} options={[{ value: "intra", label: "Within state · CGST + SGST" }, { value: "inter", label: "Other state · IGST" }]} />
+            </Field>
+          </div>
+        </div>
+
+        <div className="panel overflow-hidden">
+          <div className="flex items-center justify-between gap-3 px-5 py-4">
+            <h2 className="font-heading text-sm font-semibold tracking-tight">Line items</h2>
+            <Button type="button" variant="outline" className="gap-1" onClick={() => setItems((r) => [...r, blankItem()])}><Plus className="h-4 w-4" /> Add row</Button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[860px] text-left">
+              <thead>
+                <tr className="border-y border-border bg-muted/40 text-[11px] text-muted-foreground">
+                  <th className="px-5 py-2.5 font-semibold">Item</th>
+                  <th className="px-3 py-2.5 font-semibold">Description</th>
+                  <th className="px-3 py-2.5 font-semibold">HSN</th>
+                  <th className="px-3 py-2.5 text-right font-semibold">Qty</th>
+                  <th className="px-3 py-2.5 font-semibold">Unit</th>
+                  <th className="px-3 py-2.5 text-right font-semibold">Rate</th>
+                  <th className="px-3 py-2.5 font-semibold">GST</th>
+                  <th className="px-3 py-2.5 text-right font-semibold">Amount</th>
+                  <th className="px-3 py-2.5" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {items.map((row, index) => (
+                  <tr key={index}>
+                    <td className="px-5 py-2.5"><Picker value={row.product_id} onChange={(v) => pickProduct(index, v)} placeholder="Pick item" className="w-[160px] text-[13px]" options={products.map((p) => ({ value: p.id, label: p.name }))} /></td>
+                    <td className="px-3 py-2.5"><Input id={`li-desc-${index}`} value={row.description} onChange={(e) => updateItem(index, { description: e.target.value })} placeholder="Sliding window 4x5 ft" className="w-[190px]" /></td>
+                    <td className="px-3 py-2.5"><Input id={`li-hsn-${index}`} value={row.hsn_code} onChange={(e) => updateItem(index, { hsn_code: e.target.value })} className="w-[90px]" /></td>
+                    <td className="px-3 py-2.5"><Input id={`li-qty-${index}`} type="number" min="0" value={row.qty} onChange={(e) => updateItem(index, { qty: e.target.value })} className="w-[84px] text-right" /></td>
+                    <td className="px-3 py-2.5"><Picker value={row.unit} onChange={(v) => updateItem(index, { unit: v })} options={UNITS} className="w-[90px]" /></td>
+                    <td className="px-3 py-2.5"><Input id={`li-rate-${index}`} type="number" min="0" value={row.rate} onChange={(e) => updateItem(index, { rate: e.target.value })} className="w-[104px] text-right" /></td>
+                    <td className="px-3 py-2.5"><Picker value={String(row.gst_rate)} onChange={(v) => updateItem(index, { gst_rate: Number(v) })} options={GST_RATES} className="w-[84px]" /></td>
+                    <td className="num px-3 py-2.5 text-right text-[13px] font-semibold">{inr(lineAmount(row), 2)}</td>
+                    <td className="px-3 py-2.5">
+                      <button type="button" onClick={() => setItems((rows) => (rows.length === 1 ? [blankItem()] : rows.filter((_, i) => i !== index)))} aria-label="Remove row" className="rounded-md p-2 text-muted-foreground hover:bg-destructive/10 hover:text-destructive">
+                        <Trash2 className="h-4 w-4" strokeWidth={1.7} />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
+          <div className="panel p-5 lg:col-span-3">
+            <Field label="Notes on this invoice"><Textarea id="inv-notes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={4} placeholder="Site address, delivery instructions, warranty terms…" /></Field>
+          </div>
+          <div className="panel p-5 lg:col-span-2">
+            <div className="space-y-2.5 text-[14px]">
+              <Row label="Subtotal" value={inr(totals.subtotal, 2)} />
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-muted-foreground">Discount</span>
+                <Input id="inv-discount" type="number" min="0" value={discount} onChange={(e) => setDiscount(e.target.value)} className="h-9 w-32 text-right" />
+              </div>
+              <Row label="Taxable value" value={inr(totals.taxable, 2)} />
+              {taxMode === "intra" ? (
+                <>
+                  <Row label="CGST" value={inr(totals.cgst, 2)} />
+                  <Row label="SGST" value={inr(totals.sgst, 2)} />
+                </>
+              ) : (
+                <Row label="IGST" value={inr(totals.igst, 2)} />
+              )}
+              <div className="flex items-baseline justify-between border-t border-border pt-3">
+                <span className="font-heading text-sm font-semibold">Total (rounded)</span>
+                <span className="num font-display text-3xl">{inr(totals.total)}</span>
+              </div>
+            </div>
+            <Button type="submit" className="mt-5 w-full" disabled={saving}>{saving ? "Creating invoice…" : "Create invoice"}</Button>
+          </div>
+        </div>
+      </form>
+    </>
+  );
+}
+
+function Row({ label, value }) {
+  return (
+    <div className="flex justify-between gap-4">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="num font-medium">{value}</span>
+    </div>
+  );
+}
+
+/* ---------- Detail ---------- */
+
+function InvoiceDetailPage() {
+  const { invoiceId } = InvoiceDetailRoute.useParams();
+  const [invoice, setInvoice] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [payOpen, setPayOpen] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [version, setVersion] = useState(0);
+  const load = useCallback(() => setVersion((v) => v + 1), []);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    base44.entities.Invoice.get(invoiceId)
+      .then((inv) => alive && setInvoice(inv))
+      .catch(() => alive && setInvoice(null))
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [invoiceId, version]);
+
+  const { items: payments, reload: reloadPayments } = useCollection("Payment", { query: { invoice_id: invoiceId }, sort: "-date" });
+  const refresh = () => {
+    load();
+    reloadPayments();
+  };
+
+  if (loading && !invoice) return <p className="py-20 text-center text-xs text-muted-foreground">Loading invoice…</p>;
+  if (!invoice) {
+    return (
+      <div className="py-20 text-center">
+        <p className="font-heading text-lg">Invoice not found</p>
+        <Button asChild variant="outline" className="mt-5"><Link to="/invoices">Back to invoices</Link></Button>
+      </div>
+    );
+  }
+
+  const cancelled = invoice.status === "cancelled";
+  const balance = cancelled ? 0 : Math.max(0, (Number(invoice.total) || 0) - (Number(invoice.paid_amount) || 0));
+
+  const cancelInvoice = async () => {
+    setBusy(true);
+    try {
+      const fresh = await base44.entities.Invoice.get(invoice.id);
+      if (fresh.status !== "cancelled") {
+        await base44.entities.Invoice.update(invoice.id, { status: "cancelled" });
+        for (const [productId, line] of groupByProduct(fresh.items || [])) {
+          const product = await base44.entities.Product.get(productId);
+          await base44.entities.Product.update(productId, { stock_qty: (Number(product.stock_qty) || 0) + line.qty });
+          await base44.entities.StockMovement.create({
+            product_id: productId, product_name: product.name, type: "in", quantity: line.qty, unit: line.unit,
+            reference: `${fresh.invoice_number} cancelled`, party_name: fresh.party_name, date: todayISO(),
+          });
+        }
+        toast.success("Invoice cancelled and stock returned");
+      }
+      setCancelOpen(false);
+    } catch {
+      toast.error("Cancellation incomplete. Check the stock register.");
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
+
+  return (
+    <>
+      <div className="print:hidden">
+        <PageHeader
+          eyebrow="Billing"
+          title={invoice.invoice_number || "Invoice"}
+          description={`${invoice.party_name} · ${formatDate(invoice.invoice_date)}`}
+          actions={
+            <>
+              <Button asChild variant="outline" className="gap-1.5"><Link to="/invoices"><ArrowLeft className="h-4 w-4" /> All invoices</Link></Button>
+              <Button variant="outline" className="gap-1.5" onClick={() => window.print()}><Printer className="h-4 w-4" /> Print</Button>
+              {balance > 0 ? <Button className="gap-1.5" onClick={() => setPayOpen(true)}><IndianRupee className="h-4 w-4" /> Record payment</Button> : null}
+            </>
+          }
+        />
+      </div>
+
+      <div className="panel mx-auto max-w-3xl p-6 sm:p-9">
+        {cancelled ? <p className="mb-5 rounded-lg bg-muted px-3 py-2 text-center text-[13px] font-semibold">Cancelled. Stock has been returned.</p> : null}
+        <div className="flex flex-wrap items-start justify-between gap-6 border-b border-border pb-6">
+          <div>
+            <p className="font-display text-3xl tracking-tight">LeCasa</p>
+            <p className="mt-1 text-[12px] text-muted-foreground">UPVC doors and windows</p>
+          </div>
+          <div className="text-right">
+            <p className="eyebrow">Tax invoice</p>
+            <p className="num mt-1 text-sm font-semibold">{invoice.invoice_number}</p>
+            <div className="mt-2 flex justify-end"><StatusPill label={invoice.status || "unpaid"} /></div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-6 py-6 sm:grid-cols-2">
+          <div>
+            <p className="eyebrow">Billed to</p>
+            <p className="mt-2 text-sm font-semibold">{invoice.party_name}</p>
+            {invoice.party_address ? <p className="mt-1 max-w-[260px] text-[13px] leading-relaxed text-muted-foreground">{invoice.party_address}</p> : null}
+            {invoice.party_gstin ? <p className="num mt-1 text-[12px] uppercase text-muted-foreground">GSTIN {invoice.party_gstin}</p> : null}
+          </div>
+          <div className="space-y-1.5 text-[13px] sm:text-right">
+            <Meta label="Invoice date" value={formatDate(invoice.invoice_date)} />
+            <Meta label="Due date" value={formatDate(invoice.due_date)} />
+            <Meta label="Place of supply" value={invoice.place_of_supply || "—"} />
+            {invoice.eway_bill_number ? <Meta label="E-way bill" value={invoice.eway_bill_number} /> : null}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[520px] text-left">
+            <thead>
+              <tr className="border-y border-border bg-muted/40 text-[11px] text-muted-foreground">
+                <th className="py-2.5 pr-3 font-semibold">Description</th>
+                <th className="px-2 py-2.5 font-semibold">HSN</th>
+                <th className="px-2 py-2.5 text-right font-semibold">Qty</th>
+                <th className="px-2 py-2.5 text-right font-semibold">Rate</th>
+                <th className="px-2 py-2.5 text-right font-semibold">GST</th>
+                <th className="py-2.5 pl-3 text-right font-semibold">Amount</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {(invoice.items || []).map((item, i) => (
+                <tr key={i}>
+                  <td className="py-3 pr-3 text-[13px] font-medium">{item.description}</td>
+                  <td className="num px-2 py-3 text-[12px] text-muted-foreground">{item.hsn_code || "—"}</td>
+                  <td className="num px-2 py-3 text-right text-[13px]">{item.qty} {item.unit}</td>
+                  <td className="num px-2 py-3 text-right text-[13px]">{inr(item.rate, 2)}</td>
+                  <td className="num px-2 py-3 text-right text-[12px] text-muted-foreground">{item.gst_rate}%</td>
+                  <td className="num py-3 pl-3 text-right text-[13px] font-semibold">{inr(item.amount, 2)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="mt-6 flex justify-end">
+          <div className="w-full max-w-[300px] space-y-2 text-[13px]">
+            <Row label="Subtotal" value={inr(invoice.subtotal, 2)} />
+            {Number(invoice.discount) > 0 ? <Row label="Discount" value={`−${inr(invoice.discount, 2)}`} /> : null}
+            <Row label="Taxable value" value={inr(invoice.taxable_value ?? invoice.subtotal, 2)} />
+            {Number(invoice.cgst) > 0 ? (
+              <>
+                <Row label="CGST" value={inr(invoice.cgst, 2)} />
+                <Row label="SGST" value={inr(invoice.sgst, 2)} />
+              </>
+            ) : null}
+            {Number(invoice.igst) > 0 ? <Row label="IGST" value={inr(invoice.igst, 2)} /> : null}
+            <div className="flex items-baseline justify-between border-t border-border pt-2.5">
+              <span className="font-heading text-sm font-semibold">Total</span>
+              <span className="num font-display text-2xl">{inr(invoice.total)}</span>
+            </div>
+            <Row label="Paid" value={inr(invoice.paid_amount)} />
+            <div className="flex justify-between font-semibold">
+              <span>Balance</span>
+              <span className={`num ${balance ? "text-clay" : ""}`}>{inr(balance)}</span>
+            </div>
+          </div>
+        </div>
+        {invoice.notes ? <p className="mt-6 border-t border-border pt-4 text-[13px] leading-relaxed text-muted-foreground">{invoice.notes}</p> : null}
+      </div>
+
+      <div className="mx-auto mt-6 max-w-3xl print:hidden">
+        <TableCard title="Payments" subtitle={payments.length ? `${payments.length} recorded` : "Nothing received yet"}>
+          {payments.length === 0 ? (
+            <p className="px-5 py-8 text-center text-xs text-muted-foreground">No payments recorded for this invoice.</p>
+          ) : (
+            <table className="w-full min-w-[460px] text-left">
+              <thead>
+                <tr className="border-y border-border bg-muted/40 text-[11px] text-muted-foreground">
+                  <th className="px-5 py-2.5 font-semibold">Date</th>
+                  <th className="px-5 py-2.5 font-semibold">Mode</th>
+                  <th className="px-5 py-2.5 font-semibold">Reference</th>
+                  <th className="px-5 py-2.5 text-right font-semibold">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {payments.map((p) => (
+                  <tr key={p.id}>
+                    <td className="num px-5 py-2.5 text-[13px]">{formatDate(p.date)}</td>
+                    <td className="px-5 py-2.5"><StatusPill label={p.mode} tone="blue" /></td>
+                    <td className="px-5 py-2.5 text-[12px] text-muted-foreground">{p.reference || "—"}</td>
+                    <td className="num px-5 py-2.5 text-right text-[13px] font-semibold">{inr(p.amount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </TableCard>
+        {!cancelled ? (
+          <div className="mt-6 flex justify-end">
+            <Button variant="outline" className="gap-1.5" onClick={() => setCancelOpen(true)}><Ban className="h-4 w-4" /> Cancel invoice</Button>
+          </div>
+        ) : null}
+      </div>
+
+      <PaymentDialog open={payOpen} onOpenChange={setPayOpen} invoice={invoice} onSaved={refresh} />
+      <AlertDialog open={cancelOpen} onOpenChange={setCancelOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Cancel {invoice.invoice_number}?</AlertDialogTitle>
+            <AlertDialogDescription>The items go back into stock and the invoice drops out of your totals. Its number is kept, and recorded payments stay in the ledger.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Keep invoice</AlertDialogCancel>
+            <AlertDialogAction onClick={(e) => { e.preventDefault(); cancelInvoice(); }} disabled={busy} className="bg-destructive text-destructive-foreground">
+              {busy ? "Cancelling…" : "Cancel invoice"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
+
+function Meta({ label, value }) {
+  return (
+    <div className="flex justify-between gap-6 sm:justify-end">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="num font-medium">{value}</span>
+    </div>
+  );
+}
