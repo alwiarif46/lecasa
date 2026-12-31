@@ -1,13 +1,14 @@
 import { createRootRoute, createRoute, Outlet, Link } from "@tanstack/react-router";
 import { Toaster } from "sonner";
 import AppShell from "@/components/layout/AppShell";
+import { AuthProvider } from "@/hooks/useAuth";
 
 function Root() {
   return (
-    <>
+    <AuthProvider>
       <Outlet />
       <Toaster richColors position="top-center" />
-    </>
+    </AuthProvider>
   );
 }
 

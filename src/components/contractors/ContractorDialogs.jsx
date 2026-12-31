@@ -142,7 +142,7 @@ export function JobDialog({ open, onOpenChange, record, site, contractor, sites 
 
 /* ---------- Work log ---------- */
 
-export function WorkLogDialog({ open, onOpenChange, job, jobs = [], logs = [], onSaved }) {
+export function WorkLogDialog({ open, onOpenChange, job, jobs = [], logs = [], hideMoney = false, onSaved }) {
   const [jobId, setJobId] = useState("");
   const [form, setForm] = useState({ date: todayISO(), days: "1", sqft: "", percent: "", workers: "", note: "" });
   const [saving, setSaving] = useState(false);
@@ -175,7 +175,7 @@ export function WorkLogDialog({ open, onOpenChange, job, jobs = [], logs = [], o
         amount,
         note: form.note.trim(),
       });
-      toast.success(`Logged · ${inr(amount)} earned`);
+      toast.success(hideMoney ? "Work logged" : `Logged · ${inr(amount)} earned`);
       onOpenChange(false);
       onSaved?.();
     } catch (err) {
@@ -199,7 +199,7 @@ export function WorkLogDialog({ open, onOpenChange, job, jobs = [], logs = [], o
         )}
         <Field label="Workers in crew"><Input id="log-workers" type="number" min="0" value={form.workers} onChange={set("workers")} placeholder="Optional" /></Field>
         <Field label="Note" className="col-span-2"><Textarea id="log-note" value={form.note} onChange={set("note")} rows={2} placeholder="Floor 3 windows fixed" /></Field>
-        {current ? (
+        {current && !hideMoney ? (
           <p className="col-span-2 rounded-lg bg-muted/60 px-3 py-2.5 text-[13px]">
             <span className="text-muted-foreground">This entry earns </span><span className="num font-semibold">{inr(amount)}</span>
             <span className="text-muted-foreground"> · job total so far {inr(progress.earned)}</span>

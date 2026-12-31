@@ -10,6 +10,8 @@ import StatusPill from "@/components/common/StatusPill";
 import Picker from "@/components/common/Picker";
 import FieldMap from "@/components/tracking/FieldMap";
 import useCollection from "@/hooks/useCollection";
+import useAuth from "@/hooks/useAuth";
+import { identityOf, scopeSiteIds } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatDate, todayISO } from "@/lib/format";
@@ -56,7 +58,7 @@ export function useTrackingData(date) {
 
   const reload = () => [sites, team, jobs, staff, contractors, checkins, consent].forEach((c) => c.reload());
   return {
-    sites: sites.items, people, staff: staff.items, contractors: contractors.items, checkins: checkins.items, consent: consent.items,
+    sites: sites.items, people, assignments: team.items, jobs: jobs.items, staff: staff.items, contractors: contractors.items, checkins: checkins.items, consent: consent.items,
     loading: [sites, team, jobs, checkins].some((c) => c.loading), reload,
   };
 }
@@ -66,7 +68,10 @@ export function useTrackingData(date) {
 function MyDayPage() {
   const today = todayISO();
   const d = useTrackingData(today);
-  const [me, setMe] = useState(readMe);
+  const { user } = useAuth();
+  const fixed = identityOf(user);
+  const [picked, setMe] = useState(readMe);
+  const me = fixed || picked;
   const [pick, setPick] = useState("");
   const [busy, setBusy] = useState("");
   const [last, setLast] = useState(null);
@@ -128,8 +133,8 @@ function MyDayPage() {
 
       {!me ? (
         <div className="panel p-5">
-          <p className="text-[15px] font-semibold">Who are you?</p>
-          <p className="mt-1 text-[13px] text-muted-foreground">Pick your name once. This phone will remember it.</p>
+          <p className="text-[15px] font-semibold">Check in for someone</p>
+          <p className="mt-1 text-[13px] text-muted-foreground">Owners don't check in. Field logins land here and check in as themselves. Pick a person to see or test their screen.</p>
           <div className="mt-4 flex flex-col gap-3 sm:flex-row">
             <Picker id="me-pick" value={pick} onChange={setPick} options={everyone} placeholder="Choose your name" className="flex-1" />
             <Button onClick={choose} disabled={!pick}>Continue</Button>
@@ -145,7 +150,7 @@ function MyDayPage() {
                 <p className="text-[12px] text-muted-foreground">{me.type === "contractor" ? "Contractor" : "Staff"} · {formatDate(today)}</p>
               </div>
             </div>
-            <button type="button" className="min-h-[40px] rounded-md px-3 text-[13px] font-semibold text-muted-foreground hover:bg-muted" onClick={() => { writeMe(null); setMe(null); setLast(null); }}>Not you?</button>
+            {fixed ? null : <button type="button" className="min-h-[40px] rounded-md px-3 text-[13px] font-semibold text-muted-foreground hover:bg-muted" onClick={() => { writeMe(null); setMe(null); setLast(null); }}>Change person</button>}
           </div>
 
           {!agreed ? (
@@ -246,13 +251,17 @@ function TrackingPage() {
   const today = todayISO();
   const [date, setDate] = useState(today);
   const d = useTrackingData(date);
+  const { user } = useAuth();
   const [filter, setFilter] = useState("all");
   const isToday = date === today;
-  const rows = useMemo(() => dayStatus(d.people, d.checkins, { isToday }), [d.people, d.checkins, isToday]);
+  const scope = user?.role === "owner" ? null : scopeSiteIds(user, d.assignments, d.jobs);
+  const people = scope ? d.people.filter((p) => scope.has(p.site.id)) : d.people;
+  const rows = useMemo(() => dayStatus(people, d.checkins, { isToday }), [people, d.checkins, isToday]);
   const shown = rows.filter(FILTERS[filter]);
   const count = (k) => rows.filter(FILTERS[k]).length;
-  const noPoint = d.sites.filter((s) => s.status === "active" && !siteHasLocation(s));
-  const strays = d.checkins.filter((c) => !rows.some((r) => r.id === c.person_id && r.site.id === c.site_id));
+  const visibleSites = d.sites.filter((s) => s.status === "active" && (!scope || scope.has(s.id)));
+  const noPoint = visibleSites.filter((s) => !siteHasLocation(s));
+  const strays = scope ? [] : d.checkins.filter((c) => !rows.some((r) => r.id === c.person_id && r.site.id === c.site_id));
   const show = (k) => {
     setFilter(k);
     requestAnimationFrame(() => document.getElementById("field-list")?.scrollIntoView({ behavior: "smooth", block: "start" }));
@@ -296,7 +305,7 @@ function TrackingPage() {
         </div>
       ) : null}
 
-      <div className="mt-6"><FieldMap sites={d.sites.filter((s) => s.status === "active")} rows={rows} /></div>
+      <div className="mt-6"><FieldMap sites={visibleSites} rows={rows} /></div>
 
       <div id="field-list" className="mt-6 scroll-mt-20">
         <TableCard

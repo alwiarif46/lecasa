@@ -154,8 +154,8 @@ export function SiteDialog({ open, onOpenChange, record, parties = [], onSaved }
 
 /* ---------- Daily update ---------- */
 
-export function UpdateDialog({ open, onOpenChange, site, staff = [], onSaved }) {
-  const blank = () => ({ date: todayISO(), staff_id: "", progress: site?.progress ?? "", stage: site?.stage || "", note: "", photos: [] });
+export function UpdateDialog({ open, onOpenChange, site, staff = [], reporter, onSaved }) {
+  const blank = () => ({ date: todayISO(), staff_id: reporter?.id || "", progress: site?.progress ?? "", stage: site?.stage || "", note: "", photos: [] });
   const [form, setForm] = useState(blank);
   const [saving, setSaving] = useState(false);
   useEffect(() => {
@@ -173,7 +173,7 @@ export function UpdateDialog({ open, onOpenChange, site, staff = [], onSaved }) 
     try {
       const progress = Math.min(100, Math.max(0, Number(form.progress) || 0));
       await base44.entities.SiteUpdate.create({
-        site_id: site.id, date: form.date, staff_id: form.staff_id, staff_name: nameOf(staff, form.staff_id), progress, note: form.note.trim(), photos: form.photos,
+        site_id: site.id, date: form.date, staff_id: form.staff_id, staff_name: reporter?.id === form.staff_id ? reporter.name : nameOf(staff, form.staff_id), reporter_type: reporter?.type || "staff", progress, note: form.note.trim(), photos: form.photos,
         stage_from: site.stage !== form.stage ? site.stage : undefined, stage_to: site.stage !== form.stage ? form.stage : undefined,
       });
       await base44.entities.Site.update(site.id, { progress, stage: form.stage || site.stage, last_update: form.date });
@@ -190,8 +190,8 @@ export function UpdateDialog({ open, onOpenChange, site, staff = [], onSaved }) 
   return (
     <FormDialog open={open} onOpenChange={onOpenChange} onSubmit={submit} submitting={saving} title="Daily site update" description={site?.name} submitLabel="Post update">
       <div className="grid grid-cols-2 gap-4">
-        <Field label="Reported by"><Picker value={form.staff_id} onChange={setVal("staff_id")} placeholder="Choose" options={staffOptions(staff)} /></Field>
-        <Field label="Date"><Input id="upd-date" type="date" value={form.date} onChange={set("date")} /></Field>
+        {reporter ? null : <Field label="Reported by"><Picker value={form.staff_id} onChange={setVal("staff_id")} placeholder="Choose" options={staffOptions(staff)} /></Field>}
+        <Field label="Date" className={reporter ? "col-span-2" : undefined}><Input id="upd-date" type="date" value={form.date} onChange={set("date")} /></Field>
         <Field label="Work done so far (%)"><Input id="upd-progress" type="number" min="0" max="100" value={form.progress} onChange={set("progress")} /></Field>
         <Field label="Stage now"><Picker value={form.stage} onChange={setVal("stage")} options={STAGES} /></Field>
         <Field label="What happened today" className="col-span-2"><Textarea id="upd-note" value={form.note} onChange={set("note")} rows={4} placeholder="Work done, what is left, anything you need" /></Field>
@@ -203,7 +203,7 @@ export function UpdateDialog({ open, onOpenChange, site, staff = [], onSaved }) 
 
 /* ---------- Issue ---------- */
 
-export function IssueDialog({ open, onOpenChange, site, sites = [], record, staff = [], onSaved }) {
+export function IssueDialog({ open, onOpenChange, site, sites = [], record, staff = [], reporter, onSaved }) {
   const blank = () => ({ site_id: site?.id || "", title: "", details: "", priority: "medium", blocking: false, assigned_staff_id: "", reported_by_id: "", due_date: "", photos: [] });
   const [form, setForm] = useState(blank);
   const [saving, setSaving] = useState(false);
@@ -225,7 +225,8 @@ export function IssueDialog({ open, onOpenChange, site, sites = [], record, staf
         title: form.title.trim(),
         site_name: sites.find((s) => s.id === form.site_id)?.name || site?.name || "",
         assigned_staff_name: nameOf(staff, form.assigned_staff_id),
-        reported_by: nameOf(staff, form.reported_by_id) || record?.reported_by || "",
+        reported_by: reporter ? reporter.name : nameOf(staff, form.reported_by_id) || record?.reported_by || "",
+        ...(reporter ? { reported_by_id: reporter.id, reporter_type: reporter.type } : {}),
       };
       if (record?.id) await base44.entities.SiteIssue.update(record.id, payload);
       else await base44.entities.SiteIssue.create({ ...payload, status: "open", reported_date: todayISO() });
@@ -247,8 +248,8 @@ export function IssueDialog({ open, onOpenChange, site, sites = [], record, staf
         <Field label="Details" className="col-span-2"><Textarea id="iss-details" value={form.details} onChange={set("details")} rows={3} /></Field>
         <Field label="Priority"><Picker value={form.priority} onChange={setVal("priority")} options={PRIORITIES} /></Field>
         <Field label="Fix by"><Input id="iss-due" type="date" value={form.due_date} onChange={set("due_date")} /></Field>
-        <Field label="Who will fix it"><Picker value={form.assigned_staff_id} onChange={setVal("assigned_staff_id")} placeholder="Assign" options={staffOptions(staff)} /></Field>
-        <Field label="Reported by"><Picker value={form.reported_by_id} onChange={setVal("reported_by_id")} placeholder="Choose" options={staffOptions(staff)} /></Field>
+        {reporter ? null : <Field label="Who will fix it"><Picker value={form.assigned_staff_id} onChange={setVal("assigned_staff_id")} placeholder="Assign" options={staffOptions(staff)} /></Field>}
+        {reporter ? null : <Field label="Reported by"><Picker value={form.reported_by_id} onChange={setVal("reported_by_id")} placeholder="Choose" options={staffOptions(staff)} /></Field>}
         <label className="col-span-2 flex min-h-[44px] items-center gap-3 rounded-lg border border-border px-3 text-[13px]">
           <input id="iss-blocking" type="checkbox" checked={!!form.blocking} onChange={(e) => setForm((f) => ({ ...f, blocking: e.target.checked }))} className="h-4 w-4" />
           Work at site is stopped until this is fixed

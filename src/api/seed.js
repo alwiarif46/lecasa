@@ -118,7 +118,8 @@ export function seedData() {
   };
   const withSites = { ...base, ...seedSites(base) };
   const withCons = { ...withSites, ...seedContractors(withSites) };
-  return { ...withCons, ...seedCheckins(withCons) };
+  const withChk = { ...withCons, ...seedCheckins(withCons) };
+  return { ...withChk, ...seedUsers(withChk) };
 }
 
 // Sample sites, built from whatever parties and staff exist.
@@ -243,4 +244,25 @@ export function seedCheckins(data) {
   if (a && staff[2]) rows.push(row(staff[2], "staff", a, "in", "09:48", -0.0006, 0.0002, true, 69));
   if (a && cons[0]) rows.push(row(cons[0], "contractor", a, "in", "09:20", 0.019, 0.003, false, 2131));
   return { SiteCheckin: rows };
+}
+
+// Sample logins (PIN 1234). pin_seed is swapped for a hash on first login.
+export function seedUsers(data) {
+  const now = new Date().toISOString();
+  const staff = data.Staff || [];
+  const cons = data.Contractor || [];
+  const byName = (list, n) => list.find((x) => x.name === n);
+  const bilal = byName(staff, "Bilal Ahmad");
+  const sanjay = byName(staff, "Sanjay Kumar");
+  const rafiq = byName(cons, "Rafiq Dar");
+  let k = 0;
+  const u = (f) => {
+    k += 1;
+    return { id: `usr-seed${k}`, created_date: now, updated_date: now, created_by_id: "local-owner", active: true, pin_hash: "", pin_seed: "1234", ...f };
+  };
+  const rows = [u({ name: "Owner", phone: "9000000001", role: "owner" })];
+  if (bilal) rows.push(u({ name: bilal.name, phone: "9000000002", role: "supervisor", staff_id: bilal.id }));
+  if (sanjay) rows.push(u({ name: sanjay.name, phone: "9000000003", role: "staff", staff_id: sanjay.id }));
+  if (rafiq) rows.push(u({ name: rafiq.name, phone: "9000000004", role: "contractor", contractor_id: rafiq.id }));
+  return { AppUser: rows };
 }

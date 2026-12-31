@@ -1,13 +1,16 @@
 import { useState } from "react";
-import { Link, Outlet, useRouterState } from "@tanstack/react-router";
+import { Link, Navigate, Outlet, useRouterState } from "@tanstack/react-router";
 import {
-  LayoutDashboard, Users, Truck, FileText, Boxes, HardHat, CalendarCheck, Wallet, Receipt, Route as RouteIcon, Menu, RotateCcw, MapPin, UsersRound, Hammer, LocateFixed, LogIn,
+  LayoutDashboard, Users, Truck, FileText, Boxes, HardHat, CalendarCheck, Wallet, Receipt, Route as RouteIcon, Menu, RotateCcw, MapPin, UsersRound, Hammer, LocateFixed, LogIn, LogOut, ClipboardPen, History, KeyRound,
 } from "lucide-react";
 import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import LoginScreen from "@/components/auth/LoginScreen";
+import useAuth from "@/hooks/useAuth";
+import { canAccess, homeFor, roleLabel } from "@/lib/auth";
 
 const GROUPS = [
   {
@@ -25,6 +28,8 @@ const GROUPS = [
     title: "Sites",
     items: [
       { label: "My day", to: "/checkin", icon: LogIn },
+      { label: "Report on site", to: "/report", icon: ClipboardPen },
+      { label: "My history", to: "/my", icon: History },
       { label: "Site status", to: "/sites", icon: MapPin },
       { label: "Field tracking", to: "/tracking", icon: LocateFixed },
       { label: "Team board", to: "/team", icon: UsersRound },
@@ -38,13 +43,15 @@ const GROUPS = [
       { label: "Staff", to: "/staff", icon: HardHat },
       { label: "Attendance", to: "/attendance", icon: CalendarCheck },
       { label: "Payroll", to: "/payroll", icon: Wallet },
+      { label: "Users and logins", to: "/users", icon: KeyRound },
     ],
   },
 ];
 
 function Wordmark() {
+  const { user } = useAuth();
   return (
-    <Link to="/" className="flex items-center gap-3">
+    <Link to={homeFor(user?.role)} className="flex items-center gap-3">
       <span className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-clay/20 text-paper ring-1 ring-inset ring-paper/15">
         <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.4">
           <rect x="3" y="3" width="18" height="18" rx="1.5" />
@@ -60,9 +67,11 @@ function Wordmark() {
 }
 
 function NavList({ pathname, onNavigate }) {
+  const { user } = useAuth();
+  const groups = GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => canAccess(user?.role, i.to) && !(user?.role === "owner" && ["/report", "/my"].includes(i.to))) })).filter((g) => g.items.length);
   return (
     <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
-      {GROUPS.map((group) => (
+      {groups.map((group) => (
         <div key={group.title}>
           <p className="mb-1.5 px-3 text-[11px] font-semibold text-paper/40">{group.title}</p>
           <ul className="space-y-0.5">
@@ -94,10 +103,18 @@ function NavList({ pathname, onNavigate }) {
 
 function Footer() {
   const [confirm, setConfirm] = useState(false);
+  const { user, logout } = useAuth();
   return (
     <div className="border-t border-paper/10 p-4 text-[12px] text-paper/50">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <p className="truncate text-[13px] font-semibold text-paper">{user?.name}</p>
+          <p>{roleLabel(user?.role)}</p>
+        </div>
+        <button type="button" onClick={logout} className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-2 text-paper/70 hover:bg-paper/10 hover:text-paper"><LogOut className="h-3.5 w-3.5" /> Log out</button>
+      </div>
       <p>Local mode: data is saved in this browser only.</p>
-      {confirm ? (
+      {user?.role !== "owner" ? null : confirm ? (
         <div className="mt-2 flex gap-2">
           <button
             type="button"
@@ -126,6 +143,11 @@ function Footer() {
 export default function AppShell() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const [open, setOpen] = useState(false);
+  const { user, ready } = useAuth();
+
+  if (!ready) return <div className="min-h-screen bg-ink" />;
+  if (!user) return <LoginScreen />;
+  if (!canAccess(user.role, pathname)) return <Navigate to={homeFor(user.role)} replace />;
 
   return (
     <div className="min-h-screen bg-background">

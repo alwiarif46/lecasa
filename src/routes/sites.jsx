@@ -14,6 +14,8 @@ import { SiteDialog, UpdateDialog, IssueDialog, ResolveDialog, PendingDialog, As
 import ContractorJobs from "@/components/contractors/ContractorJobs";
 import { basisOf, jobProgress, ledger, rateText } from "@/lib/contractors";
 import useCollection from "@/hooks/useCollection";
+import useAuth from "@/hooks/useAuth";
+import { scopeSiteIds } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { formatDate, inr, todayISO } from "@/lib/format";
@@ -63,22 +65,27 @@ function useSiteData() {
     };
   }, [team.items, updates.items, issues.items, pending.items]);
 
+  const { user } = useAuth();
+  const isOwner = user?.role === "owner";
+  const scopeKey = isOwner ? "all" : [...scopeSiteIds(user, team.items, cjobs.items)].sort().join(",");
   const enriched = useMemo(
     () =>
-      sites.items.map((site) => {
+      sites.items.filter((site) => scopeKey === "all" || scopeKey.split(",").includes(site.id)).map((site) => {
         const data = { team: by.team[site.id] || [], updates: by.updates[site.id] || [], issues: by.issues[site.id] || [], pending: by.pending[site.id] || [] };
         const jobs = by.cjobs[site.id] || [];
         const crews = jobs.filter((j) => j.status !== "done");
         return { ...site, ...data, jobs, crews, health: siteHealth(site, { ...data, team: [...data.team, ...crews] }, today) };
       }),
-    [sites.items, by, today]
+    [sites.items, by, today, scopeKey]
   );
 
   const reload = () => [sites, team, updates, issues, pending, contractors, cjobs, clogs, cpay, checkins].forEach((c) => c.reload());
   const loading = [sites, team, updates, issues, pending].some((c) => c.loading);
   return {
-    sites: enriched, staff: staff.items, parties: parties.items, team: by.activeTeam, allTeam: team.items, issues: issues.items, pending: pending.items,
-    contractors: contractors.items, cjobs: cjobs.items, clogs: clogs.items, cpay: cpay.items, checkins: checkins.items, loading, reload, today,
+    sites: enriched, staff: staff.items, parties: parties.items,
+    team: isOwner ? by.activeTeam : by.activeTeam.filter((a) => enriched.some((s) => s.id === a.site_id)),
+    allTeam: team.items, issues: issues.items, pending: pending.items,
+    contractors: contractors.items, cjobs: cjobs.items, clogs: clogs.items, cpay: cpay.items, checkins: checkins.items, loading, reload, today, isOwner,
   };
 }
 
@@ -126,7 +133,7 @@ function SitesPage() {
         actions={
           <>
             <Button variant="outline" className="gap-1.5" onClick={() => setIssueOpen(true)} disabled={!active.length}><Flag className="h-4 w-4" /> Report issue</Button>
-            <Button className="gap-1.5" onClick={() => setSiteOpen(true)}><Plus className="h-4 w-4" /> Add site</Button>
+            {d.isOwner ? <Button className="gap-1.5" onClick={() => setSiteOpen(true)}><Plus className="h-4 w-4" /> Add site</Button> : null}
           </>
         }
       />
@@ -343,7 +350,7 @@ function SiteDetailPage() {
     }
   };
   const stageIndex = STAGES.findIndex((x) => x.value === site.stage);
-  const timeline = buildTimeline(site, d.clogs, d.cpay);
+  const timeline = buildTimeline(site, d.clogs, d.isOwner ? d.cpay : [], d.isOwner);
 
   return (
     <>
@@ -354,7 +361,7 @@ function SiteDetailPage() {
         actions={
           <>
             <Button asChild variant="outline" className="gap-1.5"><Link to="/sites"><ArrowLeft className="h-4 w-4" /> All sites</Link></Button>
-            <Button variant="outline" className="gap-1.5" onClick={() => openD("site", site)}><Pencil className="h-4 w-4" /> Edit</Button>
+            {d.isOwner ? <Button variant="outline" className="gap-1.5" onClick={() => openD("site", site)}><Pencil className="h-4 w-4" /> Edit</Button> : null}
           </>
         }
       />
@@ -453,20 +460,21 @@ function SiteDetailPage() {
             sites={d.sites}
             site={site}
             onChanged={d.reload}
+            fieldView={!d.isOwner}
           />
         </div>
 
         <div className="space-y-5">
           {site.team.length || site.crews.length ? <TodayAtSite site={site} checkins={d.checkins} /> : null}
 
-          <TableCard title="Team on site" subtitle={site.team.length || site.crews.length ? `${site.team.length} staff · ${site.crews.length} contractor${site.crews.length === 1 ? "" : "s"}` : "No one assigned"} action={<Button variant="outline" className="gap-1.5" onClick={() => openD("assign")}><UserPlus className="h-4 w-4" /> Assign</Button>}>
+          <TableCard title="Team on site" subtitle={site.team.length || site.crews.length ? `${site.team.length} staff · ${site.crews.length} contractor${site.crews.length === 1 ? "" : "s"}` : "No one assigned"} action={d.isOwner ? <Button variant="outline" className="gap-1.5" onClick={() => openD("assign")}><UserPlus className="h-4 w-4" /> Assign</Button> : null}>
             {site.crews.length ? (
               <ul className="divide-y divide-border border-t border-border">
                 {site.crews.map((j) => (
                   <li key={j.id} className="px-5 py-2.5">
-                    <Link to="/contractors/$contractorId" params={{ contractorId: j.contractor_id }} className="hover:underline">
+                    <Link to={d.isOwner ? "/contractors/$contractorId" : "/sites/$siteId"} params={d.isOwner ? { contractorId: j.contractor_id } : { siteId: site.id }} className="hover:underline">
                       <span className="block text-[14px] font-medium">{j.contractor_name} <StatusPill label="Contractor" tone="clay" className="ml-1 align-middle" /></span>
-                      <span className="block text-[12px] text-muted-foreground">{rateText(j)} · {jobProgress(j, d.clogs).doneLabel}</span>
+                      <span className="block text-[12px] text-muted-foreground">{d.isOwner ? `${rateText(j)} · ` : `${basisOf(j.basis).label} · `}{jobProgress(j, d.clogs).doneLabel}</span>
                     </Link>
                   </li>
                 ))}
@@ -478,11 +486,11 @@ function SiteDetailPage() {
               <ul className="divide-y divide-border border-t border-border">
                 {site.team.map((a) => (
                   <li key={a.id} className="flex items-center gap-2 px-5 py-2.5">
-                    <Link to="/staff/$staffId" params={{ staffId: a.staff_id }} className="min-w-0 flex-1 hover:underline">
+                    <Link to={d.isOwner ? "/staff/$staffId" : "/sites/$siteId"} params={d.isOwner ? { staffId: a.staff_id } : { siteId: site.id }} className="min-w-0 flex-1 hover:underline">
                       <span className="block text-[14px] font-medium">{a.staff_name}</span>
                       <span className="block text-[12px] text-muted-foreground">{label(SITE_ROLES, a.role)} · since {formatDate(a.from_date)}</span>
                     </Link>
-                    <button type="button" onClick={() => endAssignment(a)} aria-label={`Remove ${a.staff_name} from site`} className="rounded-md p-2 text-muted-foreground hover:bg-muted"><X className="h-4 w-4" /></button>
+                    {d.isOwner ? <button type="button" onClick={() => endAssignment(a)} aria-label={`Remove ${a.staff_name} from site`} className="rounded-md p-2 text-muted-foreground hover:bg-muted"><X className="h-4 w-4" /></button> : null}
                   </li>
                 ))}
               </ul>
@@ -495,9 +503,9 @@ function SiteDetailPage() {
             <Info k="Contact" v={[site.contact_name, site.contact_phone].filter(Boolean).join(" · ")} icon={site.contact_phone ? Phone : null} />
             <Info k="Started" v={formatDate(site.start_date)} />
             <Info k="Target" v={formatDate(site.target_date)} />
-            <Info k="Value" v={site.value ? inr(site.value) : ""} />
+            {d.isOwner ? <Info k="Value" v={site.value ? inr(site.value) : ""} /> : null}
             <Info k="Check-in point" v={siteHasLocation(site) ? `${Number(site.lat).toFixed(4)}, ${Number(site.lng).toFixed(4)} · within ${site.radius || DEFAULT_RADIUS} m · starts ${site.start_time || DEFAULT_START}` : "Not set (Edit to add)"} icon={MapPin} />
-            {site.jobs.length ? <Info k="Contractor cost so far" v={inr(ledger(site.jobs, d.clogs, []).earned)} /> : null}
+            {d.isOwner && site.jobs.length ? <Info k="Contractor cost so far" v={inr(ledger(site.jobs, d.clogs, []).earned)} /> : null}
             <Info k="Status" v={label([{ value: "active", label: "Active" }, { value: "on_hold", label: "On hold" }, { value: "completed", label: "Completed" }], site.status)} />
             {site.notes ? <p className="border-t border-border pt-2 text-muted-foreground">{site.notes}</p> : null}
           </div>
@@ -526,7 +534,7 @@ function SiteDetailPage() {
         )}
       </div>
 
-      <div className="mt-6 flex justify-end">
+      <div className={cn("mt-6 flex justify-end", !d.isOwner && "hidden")}>
         <DeleteButton entity="Site" id={site.id} label="site" description="Removes the site card. Its updates, issues and pending items stay in the records." onDeleted={() => (window.location.hash = "#/sites")} />
       </div>
 
@@ -611,13 +619,13 @@ function Info({ k, v, icon: Icon }) {
   );
 }
 
-function buildTimeline(site, clogs = [], cpay = []) {
+function buildTimeline(site, clogs = [], cpay = [], money = true) {
   const t = [];
   const jobIds = new Set(site.jobs.map((j) => j.id));
   clogs.filter((l) => jobIds.has(l.job_id)).forEach((l) => {
     const job = site.jobs.find((j) => j.id === l.job_id);
     const qty = job.basis === "fixed" ? `${l.percent}% finished` : job.basis === "sqft" ? `${l.sqft} sqft` : `${l.days} day${Number(l.days) === 1 ? "" : "s"}`;
-    t.push({ key: `cl${l.id}`, date: l.date, who: l.contractor_name, dot: "bg-amber-500", title: `Contractor work: ${qty} · ₹${(Number(l.amount) || 0).toLocaleString("en-IN")}`, body: l.note });
+    t.push({ key: `cl${l.id}`, date: l.date, who: l.contractor_name, dot: "bg-amber-500", title: `Contractor work: ${qty}${money ? ` · ₹${(Number(l.amount) || 0).toLocaleString("en-IN")}` : ""}`, body: l.note });
   });
   cpay.filter((p) => jobIds.has(p.job_id)).forEach((p) => t.push({ key: `cp${p.id}`, date: p.date, who: p.contractor_name, dot: "bg-muted-foreground", title: `${p.type === "advance" ? "Advance" : "Paid"} ₹${(Number(p.amount) || 0).toLocaleString("en-IN")} to contractor` }));
   site.updates.forEach((u) => t.push({ key: `u${u.id}`, date: u.date, who: u.staff_name, dot: "bg-clay", title: `Daily update · ${Number(u.progress) || 0}% done${u.stage_to ? ` · moved to ${stageLabel(u.stage_to)}` : ""}`, body: u.note, photos: u.photos }));
@@ -625,7 +633,7 @@ function buildTimeline(site, clogs = [], cpay = []) {
     t.push({ key: `i${i.id}`, date: i.reported_date, who: i.reported_by, dot: "bg-rose-600", title: `Issue reported: ${i.title}`, body: i.details, photos: i.photos });
     if (i.status === "resolved") t.push({ key: `r${i.id}`, date: i.resolved_date, who: i.resolved_by, dot: "bg-emerald-600", title: `Issue resolved: ${i.title}`, body: i.resolution });
   });
-  site.pending.filter((p) => p.done).forEach((p) => t.push({ key: `p${p.id}`, date: p.done_date, who: p.owner_staff_name, dot: "bg-sky-600", title: `Done: ${p.title}` }));
+  site.pending.filter((p) => p.done).forEach((p) => t.push({ key: `p${p.id}`, date: p.done_date, who: p.done_by || p.owner_staff_name, dot: "bg-sky-600", title: `Done: ${p.title}` }));
   return t.filter((x) => x.date).sort((a, b) => String(b.date).localeCompare(String(a.date)) || a.key.localeCompare(b.key));
 }
 

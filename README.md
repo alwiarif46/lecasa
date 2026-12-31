@@ -13,6 +13,9 @@ Operations app for a UPVC doors and windows factory: parties, suppliers, GST inv
 - **Site check-in** (`#/checkin`, "My day"): staff and contractors pick their name once on their phone, agree to location use, and tap Check in / Check out. The GPS point and time are saved with the distance from the site. Staff check-ins also mark attendance.
 - **Field tracking** (`#/tracking`): who is on site, away from site, not checked in or late, on a free OpenStreetMap map. Each site has a check-in point, an allowed distance and a work start time (Edit site). Location is taken only on tap, never in the background. GPS needs the app served over https (for example Vercel); the claude.ai preview blocks location and map tiles.
 
+- **Logins** (`#/users`, owner only): each person logs in with a 10-digit mobile number and a 4-digit PIN (stored as a SHA-256 hash; 5 wrong PINs lock the number for 5 minutes). Roles: owner (everything), supervisor (own sites, no money), field staff and contractor (My day, Report on site, My history). Sample logins use PIN 1234: owner 9000000001, supervisor 9000000002, staff 9000000003, contractor 9000000004.
+- **Local mode limit:** users, sessions and data live in each browser. Phones do not share data until the Supabase backend is connected. Role checks run in the browser only, so they are not a security boundary until then.
+
 Pay rules for contractors live in `src/lib/contractors.js`. Health rules live in `src/lib/sites.js`. A site needs attention when an item is overdue, a high issue is open, the target date has passed, no update came in for 2 days, or no one is assigned.
 
 ## Run
