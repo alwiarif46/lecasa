@@ -1,6 +1,7 @@
 import { jsPDF } from "jspdf";
 import { inr } from "@/lib/format";
 import { downloadCsv, safeFilePart } from "@/lib/csv";
+import { pdfLogo } from "@/lib/partyExport";
 
 const rs = (value) => inr(value).replace("₹", "Rs ").replace(/\u00a0/g, " ");
 const truncate = (value, max) => {
@@ -87,16 +88,21 @@ export function exportExpensesPdf(rows, { from, to, categoryLabel }) {
     y += 5;
   };
 
+  const logoH = pdfLogo(doc, margin, margin - 2);
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(16);
+  doc.setFontSize(15);
   doc.setTextColor(20);
-  doc.text("Expense Report", margin, y);
+  doc.text("Expense Report", right, margin + 3, { align: "right" });
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8.5);
   doc.setTextColor(120);
-  doc.text(`Period: ${from || "beginning"} to ${to || "today"}`, right, margin + 6, { align: "right" });
-  if (categoryLabel) doc.text(`Category: ${categoryLabel}`, right, margin + 10.5, { align: "right" });
-  y += 8;
+  doc.text(`Period: ${from || "beginning"} to ${to || "today"}`, right, margin + 8.5, { align: "right" });
+  if (categoryLabel) doc.text(`Category: ${categoryLabel}`, right, margin + 13, { align: "right" });
+  y = margin - 2 + logoH + 6;
+  doc.setDrawColor(225);
+  doc.setLineWidth(0.3);
+  doc.line(margin, y, right, y);
+  y += 9;
 
   doc.setTextColor(20);
   doc.setFont("helvetica", "bold");

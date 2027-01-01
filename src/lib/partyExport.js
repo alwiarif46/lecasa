@@ -3,6 +3,20 @@ import { jsPDF } from "jspdf";
 import { formatDate, inr } from "@/lib/format";
 import { downloadCsv, safeFilePart } from "@/lib/csv";
 import { invoiceBalance } from "@/lib/invoice";
+import logoPng from "@/assets/logo-pdf.png?inline";
+
+/** LeCasa logo at the top left of a PDF page; returns the height used. */
+export function pdfLogo(doc, x, y, width = 46) {
+  const h = width / 3.127;
+  try {
+    doc.addImage(logoPng, "PNG", x, y, width, h);
+  } catch {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(14);
+    doc.text("LECASA", x, y + 6);
+  }
+  return h;
+}
 
 const rs = (value) => inr(value, 2).replace("₹", "Rs ").replace(/\u00a0/g, " ");
 const cut = (value, max) => {
@@ -64,15 +78,22 @@ export function exportStatementPdf(party, ledger, { from, to, aging, agingLabels
     doc.setTextColor(20);
   };
 
+  const logoH = pdfLogo(doc, m, m - 2);
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(16);
+  doc.setFontSize(15);
   doc.setTextColor(20);
-  doc.text("Statement of Account", m, y);
+  doc.text("Statement of Account", right, m + 3, { align: "right" });
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8.5);
   doc.setTextColor(120);
-  doc.text(`Period: ${period(from, to)}`, right, y, { align: "right" });
-  y += 9;
+  doc.text(`Period: ${period(from, to)}`, right, m + 8.5, { align: "right" });
+  doc.setFontSize(7.5);
+  doc.text("UPVC doors and windows", m, m - 2 + logoH + 3.5);
+  y = m - 2 + logoH + 6;
+  doc.setDrawColor(225);
+  doc.setLineWidth(0.3);
+  doc.line(m, y, right, y);
+  y += 8;
 
   doc.setTextColor(20);
   doc.setFont("helvetica", "bold");
