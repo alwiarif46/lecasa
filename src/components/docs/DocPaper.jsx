@@ -1,4 +1,5 @@
 // The printed page shared by proformas, credit notes and delivery challans (same look as the invoice).
+import { LogoPaper } from "@/components/brand/Logo";
 import StatusPill from "@/components/common/StatusPill";
 import { inr } from "@/lib/format";
 
@@ -7,10 +8,7 @@ export function DocPaper({ kind, number, status, banner, party, meta = [], child
     <div className="panel mx-auto max-w-3xl p-6 sm:p-9">
       {banner ? <p className="mb-5 rounded-lg bg-muted px-3 py-2 text-center text-[13px] font-semibold">{banner}</p> : null}
       <div className="flex flex-wrap items-start justify-between gap-6 border-b border-border pb-6">
-        <div>
-          <p className="font-display text-3xl tracking-tight">LeCasa</p>
-          <p className="mt-1 text-[12px] text-muted-foreground">UPVC doors and windows</p>
-        </div>
+        <LogoPaper />
         <div className="text-right">
           <p className="eyebrow">{kind}</p>
           <p className="num mt-1 text-sm font-semibold">{number}</p>

@@ -11,6 +11,7 @@ import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/s
 import LoginScreen from "@/components/auth/LoginScreen";
 import useAuth from "@/hooks/useAuth";
 import { canAccess, homeFor, roleLabel } from "@/lib/auth";
+import { LogoTile, LogoWord } from "@/components/brand/Logo";
 
 const GROUPS = [
   {
@@ -57,14 +58,9 @@ function Wordmark() {
   const { user } = useAuth();
   return (
     <Link to={homeFor(user?.role)} className="flex items-center gap-3">
-      <span className="flex h-9 w-9 items-center justify-center rounded-[10px] bg-clay/20 text-paper ring-1 ring-inset ring-paper/15">
-        <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.4">
-          <rect x="3" y="3" width="18" height="18" rx="1.5" />
-          <path d="M12 3v18M3 12h18" />
-        </svg>
-      </span>
+      <LogoTile className="h-10 w-10" />
       <span className="leading-none">
-        <span className="block font-display text-[21px] tracking-tight text-paper">LeCasa</span>
+        <LogoWord className="block text-[17px] text-paper" />
         <span className="mt-1 block text-[11px] text-paper/50">UPVC doors and windows</span>
       </span>
     </Link>
@@ -180,7 +176,7 @@ export default function AppShell() {
               <Footer />
             </SheetContent>
           </Sheet>
-          <span className="font-display text-xl tracking-tight">LeCasa</span>
+          <span className="flex items-center gap-2"><LogoTile className="h-7 w-7" /><LogoWord className="text-[15px]" /></span>
         </header>
         <main className="mx-auto w-full max-w-[1440px] py-7 pl-[max(16px,env(safe-area-inset-left,0px))] pr-[max(16px,env(safe-area-inset-right,0px))] sm:px-6 lg:px-10 lg:py-10 print:max-w-none print:p-0">
           <Outlet />

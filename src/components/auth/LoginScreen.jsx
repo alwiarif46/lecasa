@@ -8,6 +8,7 @@ import { IS_REMOTE, call } from "@/api/remote";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { normalizePhone, roleLabel } from "@/lib/auth";
+import { LogoTile, LogoWord } from "@/components/brand/Logo";
 
 export default function LoginScreen() {
   const { login, setupOwner } = useAuth();
@@ -51,11 +52,9 @@ export default function LoginScreen() {
     <div className="flex min-h-screen flex-col bg-ink px-[max(5vw,16px)] py-10 text-paper">
       <div className="mx-auto w-full max-w-sm flex-1">
         <div className="flex items-center gap-3">
-          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-clay/25 ring-1 ring-inset ring-paper/15">
-            <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.4"><rect x="3" y="3" width="18" height="18" rx="1.5" /><path d="M12 3v18M3 12h18" /></svg>
-          </span>
+          <LogoTile className="h-14 w-14" />
           <div>
-            <p className="font-display text-[26px] leading-none tracking-tight">LeCasa</p>
+            <LogoWord className="block text-[22px] leading-none" />
             <p className="mt-1 text-[12px] text-paper/55">UPVC doors and windows</p>
           </div>
         </div>
