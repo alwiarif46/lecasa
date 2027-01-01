@@ -6,6 +6,7 @@ import { rootRoute, shellRoute } from "@/routes/root";
 import { Route as DashboardRoute } from "@/routes/dashboard";
 import { PartiesRoute, SuppliersRoute } from "@/routes/directory";
 import { PartyDetailRoute } from "@/routes/partyDetail";
+import { ProformasRoute, NewProformaRoute, ProformaDetailRoute, CreditNotesRoute, NewCreditNoteRoute, CreditNoteDetailRoute, ChallansRoute, NewChallanRoute, ChallanDetailRoute } from "@/routes/salesDocs";
 import { InvoicesRoute, NewInvoiceRoute, InvoiceDetailRoute } from "@/routes/invoices";
 import { StockRoute, EwayRoute, ExpensesRoute } from "@/routes/operations";
 import { SitesRoute, SiteDetailRoute, TeamBoardRoute } from "@/routes/sites";
@@ -20,7 +21,7 @@ import { StaffRoute, StaffProfileRoute, AttendanceRoute, PayrollRoute } from "@/
 
 const routeTree = rootRoute.addChildren([
   shellRoute.addChildren([
-    DashboardRoute, PartiesRoute, PartyDetailRoute, OrdersRoute, DiscountsRoute, SuppliersRoute, InvoicesRoute, NewInvoiceRoute, InvoiceDetailRoute,
+    DashboardRoute, PartiesRoute, PartyDetailRoute, OrdersRoute, DiscountsRoute, SuppliersRoute, InvoicesRoute, NewInvoiceRoute, InvoiceDetailRoute, ProformasRoute, NewProformaRoute, ProformaDetailRoute, CreditNotesRoute, NewCreditNoteRoute, CreditNoteDetailRoute, ChallansRoute, NewChallanRoute, ChallanDetailRoute,
     StockRoute, EwayRoute, ExpensesRoute, SitesRoute, SiteDetailRoute, TeamBoardRoute, ContractorsRoute, ContractorProfileRoute, CheckinRoute, TrackingRoute, ReportRoute, MyHistoryRoute, UsersRoute, PaymentsRoute, StaffRoute, StaffProfileRoute, AttendanceRoute, PayrollRoute,
   ]),
 ]);

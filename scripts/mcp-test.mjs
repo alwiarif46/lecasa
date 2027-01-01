@@ -168,6 +168,23 @@ const sr = await t("sales_report", { group: "month" });
 console.log("     sales report discount:", sr.totals.discount, "settled:", sr.totals.settled_discount);
 await t("cancel_invoice", { invoice: inv.invoice.number });
 await t("lecasa_overview");
+// Advances, statements and sales documents
+const adv = await t("record_advance", { party: "Greenfield Builders", amount: 25000, mode: "upi", reference: "ADV-UTR9" });
+const st1 = await t("party_statement", { party: "Greenfield Builders" });
+const plan = await t("use_advance", { party: "Greenfield Builders", dry_run: true });
+await t("use_advance", { party: "Greenfield Builders" });
+const st2 = await t("party_statement", { party: "Greenfield Builders" });
+if (Math.abs(st1.balance - st2.balance) > 0.5) { failures += 1; console.log(`FAIL balance changed when advance was used: ${st1.balance} -> ${st2.balance}`); }
+else console.log(`     balance before ${st1.balance} after using advance ${st2.balance} (same, as it should be); advance unused ${st2.advance_unused}`);
+const openSum = st2.invoices.reduce((s, i) => s + (i.balance || 0), 0);
+if (Math.abs(st2.balance - (openSum - st2.advance_unused + (st2.opening_balance || 0))) > 1) { failures += 1; console.log(`FAIL ledger identity: balance ${st2.balance} vs open ${openSum} - advance ${st2.advance_unused}`); }
+else console.log(`     ledger identity holds: balance = open invoices - unused advance`);
+await t("party_statement", { party: "Greenfield Builders", from: today });
+await t("list_sales_documents", { party: "Greenfield Builders" });
+await t("update_record", { entity: "Advance", id: adv.id, changes: { amount: 1 } }, true);
+await t("delete_record", { entity: "Advance", id: adv.id, confirm: true }, true);
+await t("sales_report", {});
+
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
 await client.close();
 process.exit(failures ? 1 : 0);

@@ -52,6 +52,8 @@ function usePartyMoney(reloadKey) {
   const inv = useCollection("Invoice", { limit: 5000 });
   const pay = useCollection("Payment", { limit: 10000 });
   const disc = useCollection("Discount", { query: { kind: "settlement" }, limit: 5000 });
+  const adv = useCollection("Advance", { limit: 5000 });
+  const cns = useCollection("CreditNote", { limit: 5000 });
   return useMemo(() => {
     const today = todayISO();
     const byParty = {};
@@ -63,7 +65,7 @@ function usePartyMoney(reloadKey) {
       loading: inv.loading || pay.loading,
       for: (party) => {
         const invoices = [...(byParty[party.id] || []), ...(byParty[`name:${party.name}`] || [])];
-        return partySummary({ party, invoices, payments: pay.items, discounts: disc.items, today });
+        return partySummary({ party, invoices, payments: pay.items, discounts: disc.items, advances: adv.items.filter((a) => a.party_id === party.id), creditNotes: cns.items.filter((c) => c.party_id === party.id || (!c.party_id && c.party_name === party.name)), today });
       },
       reload: () => {
         inv.reload();
@@ -71,7 +73,7 @@ function usePartyMoney(reloadKey) {
       },
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inv.items, pay.items, disc.items, inv.loading, pay.loading, reloadKey]);
+  }, [inv.items, pay.items, disc.items, adv.items, cns.items, inv.loading, pay.loading, reloadKey]);
 }
 
 const SORTS = [

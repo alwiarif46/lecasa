@@ -95,6 +95,8 @@ export function buildServer() {
     if (MONEY_OUT.has(entity)) throw new ops.OpError("Payees, payouts and payment links change only through their own tools or the app.");
     if (entity === "Product" && "stock_qty" in changes) throw new ops.OpError("Use adjust_stock so the stock register stays correct.");
     if (entity === "Invoice" && Object.keys(changes).some((k) => !["notes", "due_date", "place_of_supply"].includes(k))) throw new ops.OpError("Invoices only allow notes, due_date and place_of_supply to change here. Cancel and recreate to change items or amounts; payments go through record_invoice_payment.");
+    if (["CreditNote", "Advance"].includes(entity) && Object.keys(changes).some((k) => k !== "notes")) throw new ops.OpError(`${entity === "CreditNote" ? "Credit notes" : "Advances"} only allow notes to change here, because amounts feed the ledger. Cancel it in the app and make it again.`);
+    if (entity === "Proforma" && Object.keys(changes).some((k) => !["notes", "valid_until", "status"].includes(k))) throw new ops.OpError("Change proforma items in the app, so totals and tax are worked out again.");
     if (["Payment", "StockMovement", "SiteCheckin"].includes(entity)) throw new ops.OpError(`${entity} records are a register and are not edited. ${entity === "Payment" ? "Use remove_invoice_payment and record it again." : ""}`.trim());
     if (entity === "Payroll" && ["basic", "net_pay", "allowances", "overtime_amount", "deductions", "advance"].some((k) => k in changes)) throw new ops.OpError("Use edit_payroll so net pay is worked out again.");
     if (entity === "Expense" && "category_name" in changes) throw new ops.OpError("Use update_expense to change the category.");
@@ -105,6 +107,7 @@ export function buildServer() {
     if (entity === "Invoice") throw new ops.OpError("Invoices are cancelled, not deleted. Use cancel_invoice.");
     if (entity === "Payment") throw new ops.OpError("Use remove_invoice_payment so the invoice balance is corrected.");
     if (entity === "StockMovement") throw new ops.OpError("Stock register lines are not deleted. Use adjust_stock to correct stock.");
+    if (["CreditNote", "Advance", "Proforma", "DeliveryChallan"].includes(entity)) throw new ops.OpError("These are cancelled, not deleted, so numbering and the ledger stay correct. Cancel it in the app.");
     if (entity === "AppUser") throw new ops.OpError("Switch the login off with save_login (active false).");
     if (MONEY_OUT.has(entity)) throw new ops.OpError("Payees are switched off with save_payee (active false); payouts and links are cancelled, not deleted.");
     const r = await E[entity].get(id);
@@ -117,7 +120,7 @@ export function buildServer() {
     id: z.string().optional(), name: z.string().optional(), contact_person: z.string().optional(), phone: z.string().optional(), email: z.string().optional(), gstin: z.string().optional(),
     billing_address: z.string().optional(), city: z.string().optional(), state: z.string().optional(), pincode: z.string().optional(), credit_limit: money.optional(), opening_balance: z.number().optional(), status: z.enum(["active", "inactive"]).optional(), notes: z.string().optional(),
   }, WRITE, ops.upsertParty);
-  tool("party_statement", "Client statement", "What a client was billed, paid and still owes, with invoices and payments.", { party: ref("Party") }, READ, ({ party }) => ops.partyStatement(party));
+  tool("party_statement", "Client statement", "What a client was billed, paid and still owes: running ledger (invoices, payments, advances, credit notes, settlement discounts), overdue amount and unpaid money by age. from and to limit the ledger and carry the earlier balance forward.", { party: ref("Party"), from: date.optional(), to: date.optional() }, READ, ({ party, from, to }) => ops.partyStatement(party, { from, to }));
   tool("save_product", "Add or edit a product", "Create a stock item (stock_qty here becomes opening stock), or update one by id. Change stock with adjust_stock.", {
     id: z.string().optional(), name: z.string().optional(), sku: z.string().optional(), category: z.string().optional(), unit: z.string().optional(), hsn_code: z.string().optional(), gst_rate: z.number().optional(),
     purchase_price: money.optional(), selling_price: money.optional(), stock_qty: z.number().optional(), min_stock: z.number().optional(), location: z.string().optional(), status: z.enum(["active", "inactive"]).optional(),
@@ -217,6 +220,9 @@ export function buildServer() {
   tool("cancel_eway_bill", "Cancel an e-way bill", "Cancel an e-way bill and unlink it from its invoice.", { eway_bill: z.string().describe("bill number or id") }, RISKY, ops.cancelEwayBill);
   tool("list_eway_bills", "List e-way bills", "E-way bills with validity; expired true when past valid_until.", { status: z.enum(["active", "cancelled"]).optional(), from: date.optional(), to: date.optional() }, READ, ops.listEwayBills);
   tool("sales_report", "Sales and GST report", "Invoices between dates grouped by month, day or party: taxable value, CGST, SGST, IGST, total, received, and value by GST rate. Use for GST returns and sales trends.", { from: date.optional(), to: date.optional(), group: z.enum(["month", "day", "party"]).optional() }, READ, ops.salesReport);
+  tool("record_advance", "Record an advance from a party", "Money received from a party before there is an invoice for it. It reduces what they owe at once and can be used on invoices with use_advance.", { party: ref("Party"), amount: z.number().positive(), date: date.optional(), mode: z.enum(["cash", "bank", "upi", "cheque"]).optional(), reference: z.string().optional(), notes: z.string().optional() }, WRITE, ops.recordAdvance);
+  tool("use_advance", "Use a party's advance on invoices", "Apply the party's unused advance to its unpaid invoices, oldest first on both sides. dry_run true shows the plan.", { party: ref("Party"), dry_run: z.boolean().optional() }, WRITE, ops.useAdvance);
+  tool("list_sales_documents", "Proformas, credit notes, challans, advances", "Proformas, credit notes, delivery challans and advances, for one party or all, optionally between dates.", { party: z.string().optional(), kind: z.enum(["proforma", "credit_note", "challan", "advance"]).optional(), from: date.optional(), to: date.optional() }, READ, ops.listSalesDocuments);
   tool("remove_invoice_payment", "Remove a payment", "Delete a wrong payment and correct the invoice balance. Get payment_id from get_invoice. Ask the user first.", { payment_id: z.string() }, RISKY, ops.removeInvoicePayment);
   tool("edit_payroll", "Edit a salary sheet", "Change allowances, overtime, deductions or advance on a draft payroll; net pay is worked out again.", { month, staff: ref("Staff"), allowances: money.optional(), overtime_amount: money.optional(), deductions: money.optional(), advance: money.optional(), notes: z.string().optional() }, WRITE, ops.editPayroll);
   tool("staff_ledger", "Staff ledger", "One person's month-by-month earned, paid and due, with recent payments.", { staff: ref("Staff") }, READ, ops.staffLedger);

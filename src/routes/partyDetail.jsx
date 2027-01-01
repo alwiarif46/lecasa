@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
-  ArrowLeft, Pencil, Plus, Phone, MessageCircle, Mail, IndianRupee, FileDown, FileSpreadsheet, ClipboardList, FileText, Truck, MapPin, AlertTriangle, ChevronRight,
+  ArrowLeft, Pencil, Plus, Phone, MessageCircle, Mail, IndianRupee, FileDown, FileSpreadsheet, ClipboardList, FileText, Truck, MapPin, AlertTriangle, ChevronRight, FileSignature, FileMinus, PackageCheck, Wallet,
 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { page } from "@/routes/root";
@@ -10,6 +10,8 @@ import { Field, EmptyState, TableCard } from "@/components/common/small";
 import StatusPill from "@/components/common/StatusPill";
 import PartyDialog from "@/components/parties/PartyDialog";
 import PartyPaymentDialog from "@/components/parties/PartyPaymentDialog";
+import { AdvanceDialog, UseAdvanceDialog } from "@/components/parties/AdvanceDialogs";
+import { advanceLeft, challanPurposeLabel, creditReasonLabel } from "@/lib/docs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatDate, inr, todayISO } from "@/lib/format";
@@ -30,7 +32,7 @@ const TABS = [
 
 /** Everything about one party, loaded together so the numbers always agree. */
 function usePartyData(partyId) {
-  const [state, setState] = useState({ loading: true, party: null, invoices: [], payments: [], discounts: [], orders: [], ewbs: [], sites: [] });
+  const [state, setState] = useState({ loading: true, party: null, invoices: [], payments: [], discounts: [], orders: [], ewbs: [], sites: [], advances: [], creditNotes: [], proformas: [], challans: [] });
   const [version, setVersion] = useState(0);
   const reload = useCallback(() => setVersion((v) => v + 1), []);
   useEffect(() => {
@@ -39,11 +41,16 @@ function usePartyData(partyId) {
       try {
         const party = await base44.entities.Party.get(partyId);
         // Older invoices may carry only the name, so match both, but never another party's id.
-        const [byId, byName, orders, sites] = await Promise.all([
+        const safe = (entity, q) => base44.entities[entity].filter(q, ALL).then(list).catch(() => []);
+        const [byId, byName, orders, sites, advances, creditNotes, proformas, challans] = await Promise.all([
           base44.entities.Invoice.filter({ party_id: party.id }, ALL).then(list),
           base44.entities.Invoice.filter({ party_name: party.name }, ALL).then(list),
-          base44.entities.Order.filter({ party_id: party.id }, ALL).then(list).catch(() => []),
-          base44.entities.Site.filter({ party_id: party.id }, ALL).then(list).catch(() => []),
+          safe("Order", { party_id: party.id }),
+          safe("Site", { party_id: party.id }),
+          safe("Advance", { party_id: party.id }),
+          safe("CreditNote", { party_id: party.id }),
+          safe("Proforma", { party_id: party.id }),
+          safe("DeliveryChallan", { party_id: party.id }),
         ]);
         const seen = new Set();
         const invoices = [...byId, ...byName.filter((i) => !i.party_id || i.party_id === party.id)].filter((i) => !seen.has(i.id) && seen.add(i.id));
@@ -55,7 +62,7 @@ function usePartyData(partyId) {
               base44.entities.EWayBill.filter({ invoice_id: { $in: ids } }, ALL).then(list).catch(() => []),
             ])
           : [[], [], []];
-        if (alive) setState({ loading: false, party, invoices, payments, discounts, orders, ewbs, sites });
+        if (alive) setState({ loading: false, party, invoices, payments, discounts, orders, ewbs, sites, advances, creditNotes, proformas, challans });
       } catch {
         if (alive) setState((s) => ({ ...s, loading: false, party: null }));
       }
@@ -76,6 +83,8 @@ function PartyDetailPage() {
   const data = usePartyData(partyId);
   const [editOpen, setEditOpen] = useState(false);
   const [payOpen, setPayOpen] = useState(false);
+  const [advOpen, setAdvOpen] = useState(false);
+  const [useAdvOpen, setUseAdvOpen] = useState(false);
   const today = todayISO();
   const summary = useMemo(() => (data.party ? partySummary({ ...data, today }) : null), [data, today]);
 
@@ -112,7 +121,7 @@ function PartyDetailPage() {
         </div>
       </div>
 
-      <MoneyStrip summary={summary} onPay={() => setPayOpen(true)} onLedger={() => setTab("ledger")} />
+      <MoneyStrip summary={summary} onPay={() => setPayOpen(true)} onLedger={() => setTab("ledger")} onUseAdvance={() => setUseAdvOpen(true)} />
 
       <div role="tablist" aria-label="Party sections" className="mb-5 flex gap-1 border-b border-border">
         {TABS.map((t) => (
@@ -125,30 +134,38 @@ function PartyDetailPage() {
             className={cn("-mb-px border-b-2 px-3 py-2.5 text-[13.5px] font-semibold transition-colors", tab === t.key ? "border-clay text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}
           >
             {t.label}
-            {t.key === "documents" ? <span className="num ml-1.5 text-[11.5px] text-muted-foreground">{data.invoices.length + data.orders.length + data.ewbs.length + data.sites.length}</span> : null}
+            {t.key === "documents" ? <span className="num ml-1.5 text-[11.5px] text-muted-foreground">{data.invoices.length + data.orders.length + data.ewbs.length + data.sites.length + data.proformas.length + data.creditNotes.length + data.challans.length + data.advances.filter((a) => (a.source || "receipt") === "receipt").length}</span> : null}
           </button>
         ))}
       </div>
 
       {tab === "profile" ? <ProfileTab data={data} summary={summary} /> : null}
-      {tab === "documents" ? <DocumentsTab data={data} /> : null}
-      {tab === "ledger" ? <LedgerTab data={data} summary={summary} today={today} onPay={() => setPayOpen(true)} /> : null}
+      {tab === "documents" ? <DocumentsTab data={data} onAdvance={() => setAdvOpen(true)} /> : null}
+      {tab === "ledger" ? <LedgerTab data={data} summary={summary} today={today} onPay={() => setPayOpen(true)} onAdvance={() => setAdvOpen(true)} onUseAdvance={() => setUseAdvOpen(true)} /> : null}
 
       <PartyDialog open={editOpen} onOpenChange={setEditOpen} record={p} onSaved={data.reload} />
       <PartyPaymentDialog open={payOpen} onOpenChange={setPayOpen} party={p} invoices={data.invoices} onSaved={data.reload} />
+      <AdvanceDialog open={advOpen} onOpenChange={setAdvOpen} party={p} onSaved={data.reload} />
+      <UseAdvanceDialog open={useAdvOpen} onOpenChange={setUseAdvOpen} party={p} advances={data.advances} invoices={data.invoices} onSaved={data.reload} />
     </>
   );
 }
 
 /* ---------- Money strip ---------- */
 
-function MoneyStrip({ summary, onPay, onLedger }) {
+function MoneyStrip({ summary, onPay, onLedger, onUseAdvance }) {
   const s = summary;
   const pct = s.credit_used_pct;
   return (
     <div className="panel mb-6 grid grid-cols-2 gap-px overflow-hidden bg-border p-0 md:grid-cols-4">
       <Tile label={s.balance < 0 ? "Advance with us" : "Balance due"} tone={s.balance >= 0.5 ? "clay" : undefined} value={inr(Math.abs(s.balance))} hint={s.open_invoices ? `${s.open_invoices} unpaid invoice${s.open_invoices > 1 ? "s" : ""}` : "Nothing unpaid"}>
         {s.balance >= 0.5 ? <Button size="sm" className="mt-3 gap-1.5" onClick={onPay}><IndianRupee className="h-3.5 w-3.5" /> Record payment</Button> : null}
+        {s.advance_left >= 0.5 ? (
+          <p className="mt-2 text-[12px]">
+            <span className="font-semibold text-emerald-700 dark:text-emerald-400">{inr(s.advance_left)} advance unused</span>
+            {s.open_invoices ? <button type="button" onClick={onUseAdvance} className="ml-2 font-semibold underline">Use it</button> : null}
+          </p>
+        ) : null}
       </Tile>
       <Tile label="Overdue" tone={s.overdue_amount >= 0.5 ? "red" : undefined} value={inr(s.overdue_amount)} hint={s.overdue_count ? `${s.overdue_count} past the due date` : "None past due"}>
         {s.overdue_count ? <button type="button" onClick={onLedger} className="mt-3 text-[12px] font-semibold underline">See by age</button> : null}
@@ -223,6 +240,8 @@ function ProfileTab({ data, summary }) {
             <Row k="Opening balance" v={Number(p.opening_balance) ? inr(p.opening_balance) : "None"} />
             <Row k="Total billed" v={inr(summary.billed)} />
             <Row k="Discounts at settlement" v={summary.discounted ? inr(summary.discounted) : "None"} />
+            <Row k="Credit notes" v={summary.credited ? inr(summary.credited) : "None"} />
+            <Row k="Advance unused" v={summary.advance_left >= 0.5 ? inr(summary.advance_left) : "None"} />
             <Row k="Added on" v={formatDate(p.created_date)} />
             <Row k="Status" v={<StatusPill label={p.status || "active"} />} />
           </dl>
@@ -265,13 +284,17 @@ function Count({ icon: Icon, label, n, open, openLabel }) {
 
 const DOC_TYPES = [
   { key: "all", label: "All" },
+  { key: "proforma", label: "Proformas" },
   { key: "order", label: "Orders" },
   { key: "invoice", label: "Invoices" },
+  { key: "credit", label: "Credit notes" },
+  { key: "challan", label: "Challans" },
+  { key: "advance", label: "Advances" },
   { key: "ewb", label: "E-way bills" },
   { key: "site", label: "Sites" },
 ];
 
-function DocumentsTab({ data }) {
+function DocumentsTab({ data, onAdvance }) {
   const [type, setType] = useState("all");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -291,6 +314,20 @@ function DocumentsTab({ data }) {
         amount: Number(i.total) || 0, status: late ? "overdue" : i.status, link: { to: "/invoices/$invoiceId", params: { invoiceId: i.id }, search: { party: partyId, ptab: "documents" } },
       });
     });
+    data.proformas.forEach((d) => {
+      const expired = d.valid_until && d.valid_until < today && !["converted", "cancelled"].includes(d.status);
+      out.push({ key: `p-${d.id}`, type: "proforma", tag: "Proforma", number: d.proforma_number, date: d.proforma_date, detail: d.invoice_number ? `Invoiced as ${d.invoice_number}` : d.valid_until ? `Valid till ${formatDate(d.valid_until)}` : "", amount: Number(d.total) || 0, status: expired ? "expired" : d.status, link: { to: "/proformas/$docId", params: { docId: d.id }, search: { party: partyId } } });
+    });
+    data.creditNotes.forEach((c) =>
+      out.push({ key: `c-${c.id}`, type: "credit", tag: "Credit note", number: c.note_number, date: c.date, detail: `Against ${c.invoice_number} · ${creditReasonLabel(c.reason)}`, amount: -(Number(c.total) || 0), status: c.status, link: { to: "/credit-notes/$docId", params: { docId: c.id }, search: { party: partyId } } })
+    );
+    data.challans.forEach((d) =>
+      out.push({ key: `d-${d.id}`, type: "challan", tag: "Delivery challan", number: d.challan_number, date: d.challan_date, detail: [challanPurposeLabel(d.purpose), d.invoice_number, d.vehicle_number].filter(Boolean).join(" · "), amount: null, status: d.status, link: { to: "/challans/$docId", params: { docId: d.id }, search: { party: partyId } } })
+    );
+    data.advances.filter((a) => (a.source || "receipt") === "receipt").forEach((a) => {
+      const left = advanceLeft(a);
+      out.push({ key: `a-${a.id}`, type: "advance", tag: "Advance received", number: a.reference || `Advance ${formatDate(a.date)}`, date: a.date, detail: a.status === "cancelled" ? "Cancelled" : left >= 0.5 ? `${inr(left)} not used yet` : "Fully used on invoices", amount: Number(a.amount) || 0, status: a.status === "cancelled" ? "cancelled" : left >= 0.5 ? "open" : "used", link: { to: "/parties/$partyId", params: { partyId }, search: { tab: "ledger" } } });
+    });
     data.ewbs.forEach((e) =>
       out.push({ key: `e-${e.id}`, type: "ewb", tag: "E-way bill", number: e.ewb_number, date: e.generated_date, detail: [e.invoice_number, e.vehicle_number].filter(Boolean).join(" · "), amount: Number(e.goods_value) || null, status: e.valid_until && e.valid_until < today ? "expired" : e.status, link: { to: "/eway-bills" } })
     );
@@ -302,13 +339,25 @@ function DocumentsTab({ data }) {
       .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
   }, [data, type, from, to, partyId, today]);
 
-  const counts = { all: data.orders.length + data.invoices.length + data.ewbs.length + data.sites.length, order: data.orders.length, invoice: data.invoices.length, ewb: data.ewbs.length, site: data.sites.length };
+  const receipts = data.advances.filter((a) => (a.source || "receipt") === "receipt");
+  const counts = {
+    order: data.orders.length, invoice: data.invoices.length, ewb: data.ewbs.length, site: data.sites.length,
+    proforma: data.proformas.length, credit: data.creditNotes.length, challan: data.challans.length, advance: receipts.length,
+  };
+  counts.all = Object.values(counts).reduce((a, b) => a + b, 0);
 
   return (
     <>
+      <div className="mb-4 flex flex-wrap gap-2">
+        <Button asChild variant="outline" size="sm" className="gap-1.5"><Link to="/invoices/new" search={{ party: partyId }}><FileText className="h-4 w-4" /> Tax invoice</Link></Button>
+        <Button asChild variant="outline" size="sm" className="gap-1.5"><Link to="/proformas/new" search={{ party: partyId }}><FileSignature className="h-4 w-4" /> Proforma</Link></Button>
+        <Button asChild variant="outline" size="sm" className="gap-1.5"><Link to="/credit-notes/new" search={{ party: partyId }}><FileMinus className="h-4 w-4" /> Credit note</Link></Button>
+        <Button asChild variant="outline" size="sm" className="gap-1.5"><Link to="/challans/new" search={{ party: partyId }}><PackageCheck className="h-4 w-4" /> Delivery challan</Link></Button>
+        <Button variant="outline" size="sm" className="gap-1.5" onClick={onAdvance}><Wallet className="h-4 w-4" /> Advance</Button>
+      </div>
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Document type">
-          {DOC_TYPES.map((t) => (
+          {DOC_TYPES.filter((t) => t.key === "all" || counts[t.key]).map((t) => (
             <button key={t.key} type="button" aria-pressed={type === t.key} onClick={() => setType(t.key)} className={cn("rounded-full border px-3 py-1.5 text-[12.5px] font-semibold transition-colors", type === t.key ? "border-foreground bg-foreground text-background" : "border-border text-muted-foreground hover:text-foreground")}>
               {t.label} <span className="num opacity-70">{counts[t.key]}</span>
             </button>
@@ -343,7 +392,7 @@ function DocumentsTab({ data }) {
                   </td>
                   <td className="num px-5 py-3 text-[13px] text-muted-foreground">{formatDate(d.date)}</td>
                   <td className="hidden max-w-[260px] truncate px-5 py-3 text-[12.5px] text-muted-foreground md:table-cell">{d.detail || "—"}</td>
-                  <td className="num px-5 py-3 text-right text-[13px]">{d.amount != null ? inr(d.amount) : "—"}</td>
+                  <td className={cn("num px-5 py-3 text-right text-[13px]", d.amount < 0 && "text-emerald-700 dark:text-emerald-400")}>{d.amount != null ? (d.amount < 0 ? `−${inr(-d.amount)}` : inr(d.amount)) : "—"}</td>
                   <td className="px-5 py-3"><StatusPill label={String(d.status || "").replace(/_/g, " ")} /></td>
                   <td className="pr-4"><ChevronRight className="h-4 w-4 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" /></td>
                 </tr>
@@ -365,7 +414,7 @@ function fyOf(iso) {
   return { from: `${start}-04-01`, to: `${start + 1}-03-31` };
 }
 
-function LedgerTab({ data, summary, today, onPay }) {
+function LedgerTab({ data, summary, today, onPay, onAdvance, onUseAdvance }) {
   const p = data.party;
   const fy = fyOf(today);
   const lastFy = fyOf(`${Number(fy.from.slice(0, 4)) - 1}-06-01`);
@@ -425,8 +474,14 @@ function LedgerTab({ data, summary, today, onPay }) {
 
       <TableCard
         title="Transactions"
-        subtitle="Invoices add to what the party owes. Payments and settlement discounts reduce it."
-        action={summary.balance >= 0.5 ? <Button size="sm" className="gap-1.5" onClick={onPay}><IndianRupee className="h-3.5 w-3.5" /> Record payment</Button> : null}
+        subtitle="Invoices add to what the party owes. Payments, advances, credit notes and settlement discounts reduce it."
+        action={
+          <div className="flex flex-wrap gap-2">
+            {summary.advance_left >= 0.5 && summary.open_invoices ? <Button size="sm" variant="outline" className="gap-1.5" onClick={onUseAdvance}><Wallet className="h-3.5 w-3.5" /> Use {inr(summary.advance_left)} advance</Button> : null}
+            <Button size="sm" variant="outline" className="gap-1.5" onClick={onAdvance}><Wallet className="h-3.5 w-3.5" /> Advance</Button>
+            {summary.balance >= 0.5 ? <Button size="sm" className="gap-1.5" onClick={onPay}><IndianRupee className="h-3.5 w-3.5" /> Record payment</Button> : null}
+          </div>
+        }
       >
         <table className="w-full min-w-[720px] text-left">
           <thead>
@@ -443,24 +498,30 @@ function LedgerTab({ data, summary, today, onPay }) {
             <tr className="bg-muted/20">
               <td className="px-5 py-2.5 text-[12.5px] text-muted-foreground">{from ? formatDate(from) : "—"}</td>
               <td className="px-5 py-2.5 text-[13px] italic text-muted-foreground" colSpan={4}>{from ? "Balance brought forward" : "Opening balance"}</td>
-              <td className="num px-5 py-2.5 text-right text-[13px] font-semibold">{inr(ledger.opening)}</td>
+              <td className="num whitespace-nowrap px-5 py-2.5 text-right text-[13px] font-semibold">{ledger.opening < 0 ? `Adv ${inr(-ledger.opening)}` : inr(ledger.opening)}</td>
             </tr>
             {ledger.rows.length === 0 ? (
               <tr><td colSpan={6} className="px-5 py-8 text-center text-[13px] text-muted-foreground">No transactions in this period.</td></tr>
             ) : (
               ledger.rows.map((r) => (
                 <tr key={r.key} className="hover:bg-muted/40">
-                  <td className="num px-5 py-2.5 text-[13px] text-muted-foreground">{formatDate(r.date)}</td>
+                  <td className="num whitespace-nowrap px-5 py-2.5 text-[13px] text-muted-foreground">{formatDate(r.date)}</td>
                   <td className="px-5 py-2.5 text-[13px]">
                     {r.label}
                     {r.note ? <span className="ml-2 text-[11.5px] text-muted-foreground">{r.note}</span> : null}
                   </td>
-                  <td className="px-5 py-2.5 text-[12.5px]">
-                    {r.invoice_id ? <Link to="/invoices/$invoiceId" params={{ invoiceId: r.invoice_id }} search={{ party: p.id, ptab: "ledger" }} className="text-muted-foreground underline-offset-2 hover:underline">{r.ref}</Link> : r.ref}
+                  <td className="whitespace-nowrap px-5 py-2.5 text-[12.5px]">
+                    {r.credit_note_id ? (
+                      <Link to="/credit-notes/$docId" params={{ docId: r.credit_note_id }} search={{ party: p.id }} className="text-muted-foreground underline-offset-2 hover:underline">{r.ref}</Link>
+                    ) : r.invoice_id ? (
+                      <Link to="/invoices/$invoiceId" params={{ invoiceId: r.invoice_id }} search={{ party: p.id, ptab: "ledger" }} className="text-muted-foreground underline-offset-2 hover:underline">{r.ref}</Link>
+                    ) : (
+                      <span className="text-muted-foreground">{r.ref || "—"}</span>
+                    )}
                   </td>
                   <td className="num px-5 py-2.5 text-right text-[13px]">{r.debit ? inr(r.debit) : "—"}</td>
                   <td className="num px-5 py-2.5 text-right text-[13px] text-emerald-700 dark:text-emerald-400">{r.credit ? inr(r.credit) : "—"}</td>
-                  <td className="num px-5 py-2.5 text-right text-[13px] font-semibold">{inr(r.balance)}</td>
+                  <td className="num whitespace-nowrap px-5 py-2.5 text-right text-[13px] font-semibold">{r.balance < 0 ? `Adv ${inr(-r.balance)}` : inr(r.balance)}</td>
                 </tr>
               ))
             )}

@@ -78,7 +78,7 @@ Also set:
 
 Anyone who has this URL has full owner access. Keep it private. To revoke it, change `LECASA_MCP_KEY` in Cloudflare and redeploy, then update the connector URL.
 
-### What Claude can do with it (83 tools)
+### What Claude can do with it (86 tools)
 
 - **Overview:** sales and dues this month, overdue invoices, low stock, sites needing attention, who is on site.
 - **Orders:** record who gave an order, how it came in and who took it, move it through production to delivery, make the invoice from it, list orders not yet invoiced, and mark invoices sent to the client or list the ones not sent. Set commission on an order for the contractor or agent who brought it, list commission due, and pay it.
@@ -91,6 +91,7 @@ Anyone who has this URL has full owner access. Keep it private. To revoke it, ch
 - **Field:** who checked in where today, a person's month of check-ins, enter a check-in from a paper register, who has agreed to location use.
 - **Contractors:** add, hire for a site by day, sqft or fixed amount, change a job's rate or finish it, log work, pay or advance, balances, full detail per contractor.
 - **Payments:** payment links for invoices (Razorpay or PayU), check whether they were paid, payees with bank or UPI details, payout requests to staff, contractors and suppliers, payout status. Claude can prepare a payout but cannot approve or send it.
+- **Advances and statements:** record an advance from a party before the invoice, use it on unpaid invoices (oldest first), full party statement with running ledger, overdue and unpaid money by age, and a list of proformas, credit notes, challans and advances. The sales report also shows credit notes and GST net of them.
 - **Logins:** create logins, reset PINs, switch logins off.
 - **Any record:** describe the data, search any record type, update or delete one record, bulk import. Edits that would break totals (invoice amounts, payments, stock, salary sheets) are refused and point to the right tool.
 
@@ -116,3 +117,11 @@ node scripts/mcp-test.mjs http://localhost:8787/mcp/dev-key-0123456789abcdefghij
 Set `DATABASE_URL` before `npm run dev:api` to test against Supabase instead.
 
 To run the site and functions in Cloudflare's own runtime: put `DATABASE_URL`, `LECASA_SECRET` and `LECASA_MCP_KEY` in a `.dev.vars` file (not committed), then `npm run build && npx wrangler pages dev dist`.
+
+## Sales documents (in the app)
+
+- **Proforma:** a priced quotation with GST. No effect on stock or the ledger. "Make tax invoice" turns it into an invoice with the same items.
+- **Credit note:** made from an invoice, line by line, at the invoice's own rates. It lowers what the party owes and reverses the GST. For returns and damage it can put the goods back into stock. If the invoice was already paid, the credit becomes an advance for the next invoice. An invoice with an active credit note cannot be cancelled until the credit note is.
+- **Delivery challan:** goes with the goods, with a signature space for the receiver. No effect on stock or money (the invoice does that).
+- **Advance:** money received before an invoice. It reduces the balance straight away; use it on invoices from the party page.
+

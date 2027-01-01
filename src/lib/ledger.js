@@ -1,6 +1,7 @@
 // Party ledger: one running account per party, built from invoices, payments and settlement discounts.
 // Payments are matched by invoice id (not party name), so renaming a party keeps its history.
-import { invoiceBalance } from "@/lib/invoice";
+import { invoiceBalance } from "./invoice.js";
+import { advanceTotalLeft } from "./docs.js";
 
 const n = (v) => Number(v) || 0;
 const r2 = (v) => Math.round(n(v) * 100) / 100;
@@ -18,15 +19,26 @@ export function daysBetween(a, b) {
  * All ledger entries for a party, oldest first.
  * Debit raises what the party owes (invoice); credit lowers it (payment, settlement discount).
  */
-export function ledgerEntries({ invoices = [], payments = [], discounts = [] }) {
+// Money that moved: payments made from an advance are not new money (the advance was counted
+// when it came in), and an advance created from a credit note is already in the credit note row.
+const realPayment = (p) => !p.advance_id;
+const receiptAdvance = (a) => a.status !== "cancelled" && (a.source || "receipt") === "receipt";
+
+export function ledgerEntries({ invoices = [], payments = [], discounts = [], advances = [], creditNotes = [] }) {
   const live = invoices.filter((i) => i.status !== "cancelled");
   const ids = new Set(live.map((i) => i.id));
   const rows = [];
+  advances.filter(receiptAdvance).forEach((a) =>
+    rows.push({ key: `adv-${a.id}`, date: day(a.date), kind: "advance", label: `Advance received${a.mode ? ` · ${a.mode.toUpperCase()}` : ""}`, ref: a.reference || "", note: a.notes || "", debit: 0, credit: n(a.amount) })
+  );
+  creditNotes.filter((c) => c.status !== "cancelled").forEach((c) =>
+    rows.push({ key: `cn-${c.id}`, date: day(c.date), kind: "credit", label: "Credit note", ref: c.note_number, credit_note_id: c.id, note: c.invoice_number ? `against ${c.invoice_number}` : "", debit: 0, credit: n(c.total) })
+  );
   live.forEach((i) =>
     rows.push({ key: `inv-${i.id}`, date: day(i.invoice_date), kind: "invoice", label: "Invoice", ref: i.invoice_number, invoice_id: i.id, debit: n(i.total), credit: 0 })
   );
   payments
-    .filter((p) => ids.has(p.invoice_id))
+    .filter((p) => ids.has(p.invoice_id) && realPayment(p))
     .forEach((p) =>
       rows.push({ key: `pay-${p.id}`, date: day(p.date), kind: "payment", label: `Payment${p.mode ? ` · ${p.mode.toUpperCase()}` : ""}`, ref: p.invoice_number, invoice_id: p.invoice_id, note: p.reference || "", debit: 0, credit: n(p.amount) })
     );
@@ -36,7 +48,7 @@ export function ledgerEntries({ invoices = [], payments = [], discounts = [] }) 
       rows.push({ key: `disc-${d.id}`, date: day(d.date), kind: "discount", label: "Discount at settlement", ref: d.invoice_number, invoice_id: d.invoice_id, note: d.given_by ? `Agreed by ${d.given_by}` : "", debit: 0, credit: n(d.amount) })
     );
   // Same day: invoice before the money that settles it.
-  const order = { invoice: 0, payment: 1, discount: 2 };
+  const order = { invoice: 0, payment: 1, discount: 2, credit: 3, advance: 4 };
   return rows.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : order[a.kind] - order[b.kind]));
 }
 
@@ -44,8 +56,8 @@ export function ledgerEntries({ invoices = [], payments = [], discounts = [] }) 
  * The statement for a date range. Everything before `from` is carried in as the opening balance,
  * so the running balance is right whatever range is picked.
  */
-export function partyLedger({ party = {}, invoices = [], payments = [], discounts = [], from = "", to = "" }) {
-  const all = ledgerEntries({ invoices, payments, discounts });
+export function partyLedger({ party = {}, invoices = [], payments = [], discounts = [], advances = [], creditNotes = [], from = "", to = "" }) {
+  const all = ledgerEntries({ invoices, payments, discounts, advances, creditNotes });
   let opening = n(party.opening_balance);
   const inRange = [];
   all.forEach((e) => {
@@ -63,24 +75,29 @@ export function partyLedger({ party = {}, invoices = [], payments = [], discount
 }
 
 /** Lifetime figures for the party header and the parties list. */
-export function partySummary({ party = {}, invoices = [], payments = [], discounts = [], today = "" }) {
+export function partySummary({ party = {}, invoices = [], payments = [], discounts = [], advances = [], creditNotes = [], today = "" }) {
   const live = invoices.filter((i) => i.status !== "cancelled");
   const ids = new Set(live.map((i) => i.id));
   const billed = r2(live.reduce((s, i) => s + n(i.total), 0));
-  const received = r2(payments.filter((p) => ids.has(p.invoice_id)).reduce((s, p) => s + n(p.amount), 0));
+  const received = r2(
+    payments.filter((p) => ids.has(p.invoice_id) && realPayment(p)).reduce((s, p) => s + n(p.amount), 0) + advances.filter(receiptAdvance).reduce((s, a) => s + n(a.amount), 0)
+  );
+  const credited = r2(creditNotes.filter((c) => c.status !== "cancelled").reduce((s, c) => s + n(c.total), 0));
   const discounted = r2(
     discounts.filter((d) => d.kind === "settlement" && d.status !== "cancelled" && ids.has(d.invoice_id)).reduce((s, d) => s + n(d.amount), 0)
   );
-  const balance = r2(n(party.opening_balance) + billed - received - discounted);
+  const balance = r2(n(party.opening_balance) + billed - received - discounted - credited);
   const open = live.filter((i) => invoiceBalance(i) >= 0.5);
   const overdue = open.filter((i) => today && i.due_date && day(i.due_date) < today);
-  const lastPayment = payments.filter((p) => ids.has(p.invoice_id)).reduce((m, p) => (day(p.date) > m ? day(p.date) : m), "");
+  const lastPayment = [...payments.filter((p) => ids.has(p.invoice_id) && realPayment(p)), ...advances.filter(receiptAdvance)].reduce((m, p) => (day(p.date) > m ? day(p.date) : m), "");
   const limit = n(party.credit_limit);
   return {
     billed,
     received,
     discounted,
+    credited,
     balance,
+    advance_left: advanceTotalLeft(advances),
     open_invoices: open.length,
     overdue_count: overdue.length,
     overdue_amount: r2(overdue.reduce((s, i) => s + invoiceBalance(i), 0)),

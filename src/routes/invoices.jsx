@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Plus, FileText, ChevronRight, ArrowLeft, Printer, IndianRupee, Trash2, Ban, MessageCircle, Mail, Check } from "lucide-react";
+import { Plus, FileText, ChevronRight, ArrowLeft, Printer, IndianRupee, Trash2, Ban, MessageCircle, Mail, Check, FileMinus, Truck } from "lucide-react";
 import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
 import { page } from "@/routes/root";
@@ -30,7 +30,7 @@ export const InvoiceDetailRoute = page("/invoices/$invoiceId", InvoiceDetailPage
 const list = (page) => (Array.isArray(page) ? page : page?.items ?? []);
 
 // Totals units sold per product, so two rows of the same item deduct both.
-function groupByProduct(rows) {
+export function groupByProduct(rows) {
   const map = new Map();
   rows.forEach((row) => {
     if (!row.product_id) return;
@@ -138,9 +138,9 @@ function InvoicesPage() {
 
 /* ---------- New ---------- */
 
-const UNITS = ["sqft", "mtr", "pcs", "kg", "set"].map((v) => ({ value: v, label: v }));
-const GST_RATES = ["0", "5", "12", "18", "28"].map((v) => ({ value: v, label: `${v}%` }));
-const blankItem = () => ({ product_id: "", description: "", hsn_code: "", qty: 1, unit: "sqft", rate: "", gst_rate: 18 });
+export const UNITS = ["sqft", "mtr", "pcs", "kg", "set"].map((v) => ({ value: v, label: v }));
+export const GST_RATES = ["0", "5", "12", "18", "28"].map((v) => ({ value: v, label: `${v}%` }));
+export const blankItem = () => ({ product_id: "", description: "", hsn_code: "", qty: 1, unit: "sqft", rate: "", gst_rate: 18 });
 
 function NewInvoicePage() {
   const navigate = useNavigate();
@@ -159,6 +159,30 @@ function NewInvoicePage() {
   const [notes, setNotes] = useState("");
   const orderId = useRouterState({ select: (s) => s.location.search?.order });
   const fromParty = useRouterState({ select: (s) => s.location.search?.party });
+  const proformaId = useRouterState({ select: (s) => s.location.search?.proforma });
+  const [proforma, setProforma] = useState(null);
+  useEffect(() => {
+    if (!proformaId) return;
+    base44.entities.Proforma.get(String(proformaId))
+      .then((pf) => {
+        if (pf.status === "converted") {
+          toast.error(`${pf.proforma_number} is already invoiced as ${pf.invoice_number}`);
+          return;
+        }
+        setProforma(pf);
+        setPartyId(pf.party_id || "");
+        setTaxMode(pf.tax_mode || "intra");
+        if (pf.place_of_supply) setPlaceOfSupply(pf.place_of_supply);
+        if (Number(pf.discount) > 0) {
+          setDiscountType("amount");
+          setDiscountValue(String(pf.discount));
+          setDiscountReason("negotiation");
+        }
+        setNotes((n) => n || `Against proforma ${pf.proforma_number} of ${pf.proforma_date}.`);
+        setItems((pf.items || []).map((l) => ({ ...blankItem(), ...l, qty: l.qty, rate: l.rate })));
+      })
+      .catch(() => toast.error("That proforma was not found"));
+  }, [proformaId]);
   useEffect(() => {
     if (fromParty && !orderId) setPartyId(String(fromParty));
   }, [fromParty, orderId]);
@@ -240,6 +264,7 @@ function NewInvoicePage() {
         paid_amount: 0,
         status: "unpaid",
         notes,
+        ...(proforma ? { proforma_id: proforma.id, proforma_number: proforma.proforma_number } : {}),
         ...(order ? { order_id: order.id, order_number: order.order_number, ordered_by: order.ordered_by_name || "", ordered_by_phone: order.ordered_by_phone || "", received_via: order.received_via || "" } : {}),
       });
       if (discount > 0) {
@@ -247,6 +272,9 @@ function NewInvoicePage() {
           kind: "invoice", invoice_id: created.id, invoice_number: created.invoice_number, party_id: created.party_id || "", party_name: created.party_name, date: created.invoice_date,
           amount: discount, base: totals.subtotal, percent: pctOf(discount, totals.subtotal), reason: discountReason, given_by: created.discount_by, status: "active",
         }).catch(() => {});
+      }
+      if (proforma) {
+        await base44.entities.Proforma.update(proforma.id, { status: "converted", invoice_id: created.id, invoice_number: created.invoice_number }).catch(() => {});
       }
       if (order) {
         await base44.entities.Order.update(order.id, { status: "invoiced", invoice_id: created.id, invoice_number: created.invoice_number }).catch(() => {});
@@ -424,6 +452,8 @@ function InvoiceDetailPage() {
   }, [invoiceId, version]);
 
   const { items: payments, reload: reloadPayments } = useCollection("Payment", { query: { invoice_id: invoiceId }, sort: "-date" });
+  const { items: creditNotes } = useCollection("CreditNote", { query: { invoice_id: invoiceId }, sort: "-date" });
+  const { items: challans } = useCollection("DeliveryChallan", { query: { invoice_id: invoiceId }, sort: "-challan_date" });
   const commission = useCollection("Commission", { query: { invoice_id: invoiceId }, limit: 1 }).items[0];
   const commissionPays = useCollection("CommissionPayment", { query: { commission_id: commission?.id || "-" }, limit: 500 }).items;
   const [partyPhone, setPartyPhone] = useState("");
@@ -459,6 +489,12 @@ function InvoiceDetailPage() {
     setBusy(true);
     try {
       const fresh = await base44.entities.Invoice.get(invoice.id);
+      const liveNotes = list(await base44.entities.CreditNote.filter({ invoice_id: invoice.id }, { limit: 500 })).filter((c) => c.status !== "cancelled");
+      if (liveNotes.length) {
+        toast.error(`Cancel credit note ${liveNotes.map((c) => c.note_number).join(", ")} first. It was made against this invoice.`);
+        setCancelOpen(false);
+        return;
+      }
       if (fresh.status !== "cancelled") {
         await base44.entities.Invoice.update(invoice.id, { status: "cancelled" });
         for (const [productId, line] of groupByProduct(fresh.items || [])) {
@@ -495,6 +531,8 @@ function InvoiceDetailPage() {
                 <Button asChild variant="outline" className="gap-1.5"><Link to="/invoices"><ArrowLeft className="h-4 w-4" /> All invoices</Link></Button>
               )}
               <Button variant="outline" className="gap-1.5" onClick={() => window.print()}><Printer className="h-4 w-4" /> Print</Button>
+              {!cancelled ? <Button asChild variant="outline" className="gap-1.5"><Link to="/challans/new" search={{ invoice: invoice.id }}><Truck className="h-4 w-4" /> Challan</Link></Button> : null}
+              {!cancelled ? <Button asChild variant="outline" className="gap-1.5"><Link to="/credit-notes/new" search={{ invoice: invoice.id }}><FileMinus className="h-4 w-4" /> Credit note</Link></Button> : null}
               {balance > 0 ? <Button className="gap-1.5" onClick={() => setPayOpen(true)}><IndianRupee className="h-4 w-4" /> Record payment</Button> : null}
             </>
           }
@@ -527,6 +565,7 @@ function InvoiceDetailPage() {
             <Meta label="Due date" value={formatDate(invoice.due_date)} />
             <Meta label="Place of supply" value={invoice.place_of_supply || "—"} />
             {invoice.eway_bill_number ? <Meta label="E-way bill" value={invoice.eway_bill_number} /> : null}
+            {invoice.proforma_number ? <Meta label="Proforma" value={invoice.proforma_number} /> : null}
             {invoice.order_number ? <Meta label="Order" value={`${invoice.order_number}${invoice.ordered_by ? ` · ${invoice.ordered_by}` : ""}`} /> : null}
             {commission ? <Meta label="Commission" value={`${commission.referrer_name} · ${termsText(commission)} · ${inr(commissionFor(commission, invoice, commissionPays).full)}`} /> : null}
           </div>
@@ -578,6 +617,7 @@ function InvoiceDetailPage() {
             </div>
             <Row label="Paid" value={inr(invoice.paid_amount)} />
             {Number(invoice.settled_discount) > 0 ? <Row label="Settled as discount" value={`−${inr(invoice.settled_discount, 2)}`} /> : null}
+            {Number(invoice.credited_amount) > 0 ? <Row label="Credit notes" value={`−${inr(invoice.credited_amount, 2)}`} /> : null}
             <div className="flex justify-between font-semibold">
               <span>Balance</span>
               <span className={`num ${balance ? "text-clay" : ""}`}>{inr(balance)}</span>
@@ -614,6 +654,20 @@ function InvoiceDetailPage() {
             </table>
           )}
         </TableCard>
+        {creditNotes.length || challans.length ? (
+          <div className="mt-6">
+            <TableCard title="Linked documents">
+              <ul className="divide-y divide-border border-t border-border">
+                {creditNotes.map((c) => (
+                  <li key={c.id}><Link to="/credit-notes/$docId" params={{ docId: c.id }} className="flex items-center justify-between gap-3 px-5 py-3 text-[13px] hover:bg-muted/40"><span><span className="font-semibold">{c.note_number}</span><span className="ml-2 text-muted-foreground">Credit note · {formatDate(c.date)}</span></span><span className="flex items-center gap-3"><span className="num">−{inr(c.total)}</span><StatusPill label={c.status} /></span></Link></li>
+                ))}
+                {challans.map((d) => (
+                  <li key={d.id}><Link to="/challans/$docId" params={{ docId: d.id }} className="flex items-center justify-between gap-3 px-5 py-3 text-[13px] hover:bg-muted/40"><span><span className="font-semibold">{d.challan_number}</span><span className="ml-2 text-muted-foreground">Delivery challan · {formatDate(d.challan_date)}</span></span><StatusPill label={d.status} /></Link></li>
+                ))}
+              </ul>
+            </TableCard>
+          </div>
+        ) : null}
         {!cancelled ? (
           <div className="mt-6 flex justify-end">
             <Button variant="outline" className="gap-1.5" onClick={() => setCancelOpen(true)}><Ban className="h-4 w-4" /> Cancel invoice</Button>

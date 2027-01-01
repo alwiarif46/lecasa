@@ -11,6 +11,7 @@ import { formatDate, inr, todayISO } from "@/lib/format";
 import { invoiceBalance, paymentStatus } from "@/lib/invoice";
 import { allocatePayment } from "@/lib/ledger";
 import { cn } from "@/lib/utils";
+import { createAdvance } from "@/components/parties/AdvanceDialogs";
 
 const MODES = [
   { value: "cash", label: "Cash" },
@@ -31,6 +32,7 @@ export default function PartyPaymentDialog({ open, onOpenChange, party, invoices
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
   const [picked, setPicked] = useState(null); // null = oldest first
+  const [keepExtra, setKeepExtra] = useState(true);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -41,6 +43,7 @@ export default function PartyPaymentDialog({ open, onOpenChange, party, invoices
     setReference("");
     setNotes("");
     setPicked(null);
+    setKeepExtra(true);
   }, [open]);
 
   const value = Number(amount) || 0;
@@ -55,7 +58,8 @@ export default function PartyPaymentDialog({ open, onOpenChange, party, invoices
   const submit = async (e) => {
     e.preventDefault();
     if (value <= 0) return toast.error("Enter the amount received");
-    if (unplaced >= 0.5)
+    const extra = unplaced >= 0.5 && keepExtra && !picked ? unplaced : 0;
+    if (unplaced >= 0.5 && !extra)
       return toast.error(picked ? `${inr(unplaced)} is more than the ticked invoices owe. Tick more invoices or lower the amount.` : `${inr(unplaced)} is more than this party owes in total (${inr(totalDue)}).`);
     setSaving(true);
     let done = 0;
@@ -71,7 +75,14 @@ export default function PartyPaymentDialog({ open, onOpenChange, party, invoices
         await base44.entities.Invoice.update(fresh.id, { paid_amount: paid, status: paymentStatus(fresh, paid) });
         done++;
       }
-      toast.success(parts.length > 1 ? `${inr(value)} recorded across ${parts.length} invoices` : `${inr(value)} recorded against ${parts[0].invoice.invoice_number}`);
+      if (extra) await createAdvance(party, { amount: extra, date, mode, reference, notes: [notes, `Extra from a payment of ${inr(value)}`].filter(Boolean).join(" · ") });
+      toast.success(
+        extra
+          ? `${inr(value - extra)} on ${parts.length} invoice${parts.length > 1 ? "s" : ""}, ${inr(extra)} kept as advance`
+          : parts.length > 1
+            ? `${inr(value)} recorded across ${parts.length} invoices`
+            : `${inr(value)} recorded against ${parts[0].invoice.invoice_number}`
+      );
       onOpenChange(false);
       onSaved?.();
     } catch (err) {
@@ -127,8 +138,16 @@ export default function PartyPaymentDialog({ open, onOpenChange, party, invoices
                 );
               })}
             </div>
-            <p className={cn("mt-2 text-[12px]", unplaced >= 0.5 ? "font-semibold text-destructive" : "text-muted-foreground")}>
-              {unplaced >= 0.5
+            {unplaced >= 0.5 && !picked ? (
+              <label className="mt-2 flex items-center gap-2 text-[12.5px]">
+                <input type="checkbox" checked={keepExtra} onChange={(e) => setKeepExtra(e.target.checked)} className="h-4 w-4" />
+                <span>Keep the extra <span className="num font-semibold">{inr(unplaced)}</span> as advance for the next invoice</span>
+              </label>
+            ) : null}
+            <p className={cn("mt-2 text-[12px]", unplaced >= 0.5 && (picked || !keepExtra) ? "font-semibold text-destructive" : "text-muted-foreground")}>
+              {unplaced >= 0.5 && !picked && keepExtra
+                ? "Invoices are cleared oldest first, the rest is saved as an advance."
+                : unplaced >= 0.5
                 ? `${inr(unplaced)} has nowhere to go. ${picked ? "Tick more invoices or lower the amount." : "The amount is more than the total due."}`
                 : picked
                   ? "Split across the ticked invoices, oldest first."
