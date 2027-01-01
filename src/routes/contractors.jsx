@@ -13,6 +13,7 @@ import useCollection from "@/hooks/useCollection";
 import { Button } from "@/components/ui/button";
 import { currentMonth, formatDate, inr } from "@/lib/format";
 import { basisOf, ledger, logAmount } from "@/lib/contractors";
+import { CommissionTable, useCommissionData, commissionTotals } from "@/components/commissions/Commissions";
 
 export const ContractorsRoute = page("/contractors", ContractorsPage);
 export const ContractorProfileRoute = page("/contractors/$contractorId", ContractorProfilePage);
@@ -127,6 +128,7 @@ function ContractorProfilePage() {
   const { contractorId } = ContractorProfileRoute.useParams();
   const navigate = useNavigate();
   const d = useContractorData();
+  const comm = useCommissionData();
   const [edit, setEdit] = useState(false);
   const [pay, setPay] = useState(false);
   const [c, setC] = useState(null);
@@ -150,6 +152,8 @@ function ContractorProfilePage() {
   const payments = d.payments.filter((p) => p.contractor_id === c.id);
   const logs = d.logs.filter((l) => l.contractor_id === c.id);
   const l = ledger(jobs, d.logs, payments);
+  const myCommission = comm.rows.filter((r) => r.contractor_id === c.id);
+  const ct = commissionTotals(myCommission);
 
   return (
     <>
@@ -174,6 +178,12 @@ function ContractorProfilePage() {
       <div className="mt-6">
         <ContractorJobs title="Jobs" jobs={jobs} logs={d.logs} payments={payments} contractors={d.contractors} sites={d.sites} contractor={c} showContractor={false} onChanged={d.reload} />
       </div>
+      {myCommission.length ? (
+        <div className="mt-6">
+          <CommissionTable rows={myCommission} title={`Commission on orders he brought · ${inr(ct.due)} due`} showReferrer={false} onChanged={comm.reload} />
+        </div>
+      ) : null}
+
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
         <TableCard title="Work log" subtitle={`${logs.length} entries`}>
           {logs.length === 0 ? (

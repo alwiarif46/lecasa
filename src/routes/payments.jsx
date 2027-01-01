@@ -15,12 +15,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { currentMonth, formatDate, inr } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { useCommissionData } from "@/components/commissions/Commissions";
 
 export const PaymentsRoute = page("/payments", PaymentsPage);
 
 const PROVIDER = { razorpay: "Razorpay", payu: "PayU" };
 const STATUS_TONE = { awaiting_approval: "amber", sending: "blue", processing: "blue", processed: "green", failed: "red", reversed: "red", rejected: "gray" };
-const PURPOSES = ["salary", "advance", "contractor", "vendor", "refund", "other"].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) }));
+const PURPOSES = ["salary", "advance", "contractor", "commission", "vendor", "refund", "other"].map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) }));
 const statusLabel = (s) => ({ awaiting_approval: "Waiting for you", sending: "Sending", processing: "With the bank", processed: "Paid", failed: "Failed", reversed: "Reversed", rejected: "Cancelled" })[s] || s;
 
 function PaymentsPage() {
@@ -279,6 +280,7 @@ function PayeeDialog({ open, onOpenChange, record, onSaved }) {
 
 function PayoutDialog({ open, onOpenChange, payees, preset, cfg, onSaved }) {
   const jobs = useCollection("ContractorJob", { limit: 2000 });
+  const comm = useCommissionData();
   const [form, setForm] = useState({ payee: "", amount: "", purpose: "other", month: currentMonth(), job: "", note: "", provider: "" });
   const [saving, setSaving] = useState(false);
   const providers = cfg ? ["razorpay", "payu"].filter((p) => cfg[p].payouts) : [];
@@ -288,13 +290,15 @@ function PayoutDialog({ open, onOpenChange, payees, preset, cfg, onSaved }) {
   }, [open, preset]);
   const pe = payees.find((p) => p.id === form.payee);
   const myJobs = useMemo(() => (pe?.ref_type === "contractor" ? jobs.items.filter((j) => j.contractor_id === pe.ref_id && j.status !== "done") : []), [pe, jobs.items]);
+  const myComm = comm.rows.filter((r) => r.calc.due > 0.5 && (pe?.ref_type === "contractor" ? r.contractor_id === pe.ref_id : !r.contractor_id));
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const setVal = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
   const submit = async (e) => {
     e.preventDefault();
+    if (form.purpose === "commission" && !form.commission) return toast.error("Pick which commission this pays");
     setSaving(true);
     try {
-      await pay("payout_request", { payout: { payee: form.payee, amount: Number(form.amount), purpose: form.purpose, month: ["salary", "advance"].includes(form.purpose) ? form.month : "", job: form.job || undefined, note: form.note, provider: form.provider || undefined } });
+      await pay("payout_request", { payout: { payee: form.payee, amount: Number(form.amount), purpose: form.purpose, month: ["salary", "advance"].includes(form.purpose) ? form.month : "", job: form.purpose === "commission" ? undefined : form.job || undefined, commission: form.purpose === "commission" ? form.commission : undefined, note: form.note, provider: form.provider || undefined } });
       toast.success("Payout ready. Approve it with your PIN to send.");
       onOpenChange(false);
       onSaved?.();
@@ -311,7 +315,12 @@ function PayoutDialog({ open, onOpenChange, payees, preset, cfg, onSaved }) {
         <Field label="Amount (₹)"><Input id="po-amount" type="number" min="1" value={form.amount || ""} onChange={set("amount")} /></Field>
         <Field label="For"><Picker id="po-purpose" value={form.purpose} onChange={setVal("purpose")} options={PURPOSES} /></Field>
         {["salary", "advance"].includes(form.purpose) ? <Field label="Salary month"><Input id="po-month" type="month" value={form.month} onChange={set("month")} /></Field> : null}
-        {myJobs.length ? <Field label="Against job"><Picker id="po-job" value={form.job} onChange={setVal("job")} placeholder="Any" options={myJobs.map((j) => ({ value: j.id, label: j.site_name }))} /></Field> : null}
+        {form.purpose === "commission" ? (
+          <Field label="Commission on" className="col-span-2">
+            <Picker id="po-comm" value={form.commission || ""} onChange={(v) => { const r = myComm.find((x) => x.id === v); setForm((f) => ({ ...f, commission: v, amount: r ? String(Math.round(r.calc.due)) : f.amount })); }} placeholder={myComm.length ? "Choose" : "No commission due for this payee"} options={myComm.map((r) => ({ value: r.id, label: `${r.invoice_number} · ${r.party_name} · ${inr(r.calc.due)} due` }))} />
+          </Field>
+        ) : null}
+        {myJobs.length && form.purpose !== "commission" ? <Field label="Against job"><Picker id="po-job" value={form.job} onChange={setVal("job")} placeholder="Any" options={myJobs.map((j) => ({ value: j.id, label: j.site_name }))} /></Field> : null}
         {providers.length > 1 ? <Field label="Send through"><Picker id="po-provider" value={form.provider} onChange={setVal("provider")} options={providers.map((p) => ({ value: p, label: PROVIDER[p] }))} /></Field> : null}
         <Field label="Note (shows on their bank statement, 30 letters)" className="col-span-2"><Input id="po-note" maxLength={30} value={form.note} onChange={set("note")} placeholder="Salary Dec 2026" /></Field>
       </div>

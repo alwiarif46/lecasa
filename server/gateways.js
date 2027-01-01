@@ -110,7 +110,7 @@ export async function rzEnsureFundAccount(payee) {
   return { fundAccountId: faId, saved: out };
 }
 
-const RZ_PURPOSE = { salary: "salary", advance: "salary", vendor: "vendor bill", contractor: "vendor bill", refund: "refund", other: "payout" };
+const RZ_PURPOSE = { salary: "salary", advance: "salary", vendor: "vendor bill", contractor: "vendor bill", commission: "payout", refund: "refund", other: "payout" };
 export async function rzPayout({ payout, fundAccountId }) {
   if (!env("RAZORPAYX_ACCOUNT_NUMBER")) gfail("RazorpayX payouts need RAZORPAYX_ACCOUNT_NUMBER.");
   const r = await http(`${rzBase()}/payouts`, {

@@ -8,6 +8,7 @@ import { dayStatus, distanceM, parseLocation, DEFAULT_RADIUS, DEFAULT_START } fr
 import { ROLES, hashPin, normalizePhone, validPin } from "../src/lib/auth.js";
 import { currentMonth, todayISO } from "../src/lib/format.js";
 import { ORDER_STATUS, RECEIVED_VIA, SEND_VIA, OPEN_ORDER, nextOrderNumber, sendState } from "../src/lib/orders.js";
+import { COMMISSION_BASIS, COMMISSION_DUE_ON, commissionFor, commissionFromOrder, termsText } from "../src/lib/commission.js";
 
 const ALL = { limit: 10000 };
 const n = (v) => Number(v) || 0;
@@ -81,6 +82,7 @@ export async function overview() {
     needs_attention: attention.slice(0, 15),
     field_today: field.counts,
     contractor_due_total: bal.reduce((s, b) => s + Math.max(0, b.due), 0),
+    commission_due_total: (await commissionRows()).reduce((t, x) => t + Math.max(0, x.calc.due), 0),
     invoices_not_sent: inv.filter((i) => sendState(i).key === "unsent").map((i) => ({ number: i.invoice_number, party: i.party_name, date: i.invoice_date, total: n(i.total) })),
     orders_open: (await E.Order.filter({}, ALL)).filter(OPEN_ORDER).length,
     orders_delivered_not_invoiced: (await E.Order.filter({ status: "delivered" }, ALL)).map((o) => ({ order: o.order_number, party: o.party_name, ordered_by: o.ordered_by_name, value: n(o.estimated_value) })),
@@ -189,7 +191,11 @@ export async function createInvoice(input) {
     ...(order ? { order_id: order.id, order_number: order.order_number, ordered_by: order.ordered_by_name || "", ordered_by_phone: order.ordered_by_phone || "", received_via: order.received_via || "" } : {}),
     ...(input.sent_via ? { sent_at: `${date}T12:00:00.000Z`, sent_via: input.sent_via, last_sent_at: `${date}T12:00:00.000Z`, sends: [{ at: `${date}T12:00:00.000Z`, via: input.sent_via, to: "" }] } : {}),
   });
-  if (order) await E.Order.update(order.id, { status: "invoiced", invoice_id: inv.id, invoice_number: number });
+  if (order) {
+    await E.Order.update(order.id, { status: "invoiced", invoice_id: inv.id, invoice_number: number });
+    const c = commissionFromOrder(order, inv);
+    if (c) await E.Commission.create(c);
+  }
   if (paid > 0) await E.Payment.create({ invoice_id: inv.id, invoice_number: number, party_name: inv.party_name, amount: paid, date, mode: payment_mode, reference: payment_reference });
   const stock = [];
   if (affect_stock) {
@@ -707,10 +713,12 @@ export async function payContractor({ contractor, amount, job, site, type = "pay
 export async function contractorBalances({ contractor } = {}) {
   const list = contractor ? [await findContractor(contractor)] : await E.Contractor.filter({}, { ...ALL, sort: "name" });
   const [jobs, logs, pays] = await Promise.all([E.ContractorJob.filter({}, ALL), E.ContractorLog.filter({}, ALL), E.ContractorPayment.filter({}, ALL)]);
+  const comm = await commissionRows();
   return list.map((c) => {
     const mj = jobs.filter((j) => j.contractor_id === c.id);
     const l = ledger(mj, logs, pays.filter((p) => p.contractor_id === c.id));
-    return { contractor: c.name, id: c.id, ...l, open_jobs: mj.filter((j) => j.status !== "done").map((j) => `${j.site_name}: ${rateText(j)}, ${jobProgress(j, logs).doneLabel}`) };
+    const com = comm.filter((x) => x.contractor_id === c.id).reduce((t, x) => ({ due: t.due + Math.max(0, x.calc.due), paid: t.paid + x.calc.paid }), { due: 0, paid: 0 });
+    return { contractor: c.name, id: c.id, ...l, commission_due: com.due, commission_paid: com.paid, open_jobs: mj.filter((j) => j.status !== "done").map((j) => `${j.site_name}: ${rateText(j)}, ${jobProgress(j, logs).doneLabel}`) };
   });
 }
 
@@ -922,6 +930,7 @@ export async function contractorDetail({ contractor }) {
     }),
     work_log: logs.slice(0, 50).map((l) => ({ id: l.id, date: l.date, site: l.site_name, days: l.days, sqft: l.sqft, percent: l.percent, amount: l.amount, workers: l.workers, note: l.note })),
     payments: pays.slice(0, 50).map((p) => ({ id: p.id, date: p.date, amount: p.amount, type: p.type, mode: p.mode, site: p.site_name })),
+    commissions: (await listCommissions({ referrer: c.id })).commissions,
   };
 }
 
@@ -946,7 +955,7 @@ export async function consentList() {
 /* ---------- Orders and sending invoices ---------- */
 
 export async function saveOrder(input) {
-  const { id, party, taken_by, site, ...f } = input;
+  const { id, party, taken_by, site, commission_to, no_commission, ...f } = input;
   const existing = id ? await resolve("Order", id, { field: "order_number", label: "order" }) : null;
   const data = clean({
     ordered_by_name: f.ordered_by_name?.trim(), ordered_by_phone: f.ordered_by_phone, description: f.description?.trim(), notes: f.notes,
@@ -969,9 +978,32 @@ export async function saveOrder(input) {
     const s2 = await findSite(site);
     Object.assign(data, { site_id: s2.id, site_name: s2.name });
   }
+  // Commission terms
+  if (no_commission) Object.assign(data, { commission_basis: "", commission_rate: 0, commission_to_contractor_id: "", commission_to_name: "", commission_to_phone: "" });
+  else if (commission_to || f.commission_basis || f.commission_rate != null) {
+    if (commission_to) {
+      const con = await E.Contractor.filter({}, ALL).then((all) => all.find((c) => c.id === commission_to || c.name.toLowerCase() === String(commission_to).toLowerCase()) || (all.filter((c) => c.name.toLowerCase().includes(String(commission_to).toLowerCase())).length === 1 ? all.find((c) => c.name.toLowerCase().includes(String(commission_to).toLowerCase())) : null));
+      Object.assign(data, con ? { commission_to_contractor_id: con.id, commission_to_name: con.name, commission_to_phone: f.commission_to_phone || con.phone || "" } : { commission_to_contractor_id: "", commission_to_name: String(commission_to).trim(), commission_to_phone: f.commission_to_phone || "" });
+    }
+    data.commission_basis = oneOf(COMMISSION_BASIS, f.commission_basis || existing?.commission_basis || "pct_taxable", "commission_basis");
+    data.commission_due_on = oneOf(COMMISSION_DUE_ON, f.commission_due_on || existing?.commission_due_on || "payment", "commission_due_on");
+    if (f.commission_rate != null) data.commission_rate = n(f.commission_rate);
+    const rate = data.commission_rate ?? n(existing?.commission_rate);
+    if (!(rate > 0)) fail("Give commission_rate (a percent, or rupees for fixed)");
+    if (data.commission_basis !== "fixed" && rate > 50) fail("Commission over 50% looks wrong");
+    if (!(data.commission_to_name || existing?.commission_to_name)) fail("Say who gets the commission (commission_to)");
+  }
   if (existing) {
     if (existing.status === "invoiced" && data.status) fail("This order is already invoiced");
-    return E.Order.update(existing.id, data);
+    const saved = await E.Order.update(existing.id, data);
+    const [c] = await E.Commission.filter({ order_id: existing.id }, { limit: 1 });
+    if (c) await E.Commission.update(c.id, { commission_basis: saved.commission_basis, commission_rate: n(saved.commission_rate), commission_due_on: saved.commission_due_on, contractor_id: saved.commission_to_contractor_id || "", referrer_name: saved.commission_to_name || "", referrer_phone: saved.commission_to_phone || "", status: saved.commission_basis ? "active" : "cancelled" });
+    else if (saved.invoice_id && saved.commission_basis) {
+      const inv = await E.Invoice.get(saved.invoice_id).catch(() => null);
+      const row = inv ? commissionFromOrder(saved, inv) : null;
+      if (row) await E.Commission.create(row);
+    }
+    return saved;
   }
   if (!data.party_id) fail("Say which client the order is from");
   if (!data.ordered_by_name) fail("Say who gave the order");
@@ -993,6 +1025,7 @@ export async function listOrders({ status, party, view } = {}) {
   return rows.map((o) => ({
     id: o.id, order: o.order_number, date: o.order_date, party: o.party_name, ordered_by: o.ordered_by_name, phone: o.ordered_by_phone, came_in_by: o.received_via, taken_by: o.received_by_name || null,
     what: o.description, value: n(o.estimated_value), needed_by: o.needed_by || null, site: o.site_name || null, status: o.status,
+    commission: o.commission_basis ? `${o.commission_to_name}: ${termsText(o)}` : null,
     invoice: o.invoice_id ? { number: o.invoice_number, sent: inv[o.invoice_id] ? sendState(inv[o.invoice_id]).label : "unknown" } : null,
   }));
 }
@@ -1004,4 +1037,51 @@ export async function markInvoiceSent({ invoice, via = "whatsapp", to = "", date
   const at = date ? `${dateOk(date)}T12:00:00.000Z` : new Date().toISOString();
   const sends = [...(inv.sends || []), { at, via, to }];
   return invSummary(await E.Invoice.update(inv.id, { sent_at: inv.sent_at || at, sent_via: inv.sent_via || via, last_sent_at: at, sends }));
+}
+
+
+/* ---------- Commissions ---------- */
+
+async function commissionRows() {
+  const [rows, pays, inv] = await Promise.all([E.Commission.filter({}, { ...ALL, sort: "-created_date" }), E.CommissionPayment.filter({}, ALL), E.Invoice.filter({}, ALL)]);
+  const invOf = Object.fromEntries(inv.map((i) => [i.id, i]));
+  return rows.map((c) => ({ ...c, calc: commissionFor(c, invOf[c.invoice_id], pays) }));
+}
+
+export async function listCommissions({ referrer, due_only = false } = {}) {
+  let rows = await commissionRows();
+  if (referrer) {
+    const low = String(referrer).toLowerCase();
+    rows = rows.filter((r) => r.contractor_id === referrer || String(r.referrer_name || "").toLowerCase().includes(low));
+  }
+  if (due_only) rows = rows.filter((r) => r.calc.due > 0.5);
+  return {
+    total_due: rows.reduce((t, r) => t + Math.max(0, r.calc.due), 0),
+    commissions: rows.map((r) => ({ id: r.id, to: r.referrer_name, contractor: !!r.contractor_id, order: r.order_number, invoice: r.invoice_number, client: r.party_name, terms: termsText(r), payable: r.commission_due_on === "invoice" ? "on invoice" : "as client pays", full: r.calc.full, earned: r.calc.earned, paid: r.calc.paid, due: r.calc.due, state: r.calc.state, ...(r.calc.due < -0.5 ? { note: `Paid ₹${-r.calc.due} more than earned. Recover it or adjust on the next order.` } : {}) })),
+  };
+}
+
+export async function payCommission({ commission, referrer, invoice, amount, date, mode = "cash", reference = "", notes = "" }) {
+  let rows = await commissionRows();
+  let c;
+  if (commission) c = rows.find((r) => r.id === commission) || fail("Commission not found");
+  else {
+    if (invoice) {
+      const inv = await findInvoice(invoice);
+      rows = rows.filter((r) => r.invoice_id === inv.id);
+    }
+    if (referrer) {
+      const low = String(referrer).toLowerCase();
+      rows = rows.filter((r) => r.contractor_id === referrer || String(r.referrer_name || "").toLowerCase().includes(low));
+    }
+    const due = rows.filter((r) => r.calc.due > 0.5);
+    if (due.length !== 1) fail(due.length ? `${due.length} commissions are due: ${due.map((r) => `${r.referrer_name} on ${r.invoice_number} ₹${r.calc.due} (id ${r.id})`).join("; ")}. Say which.` : "No commission is due for that.");
+    c = due[0];
+  }
+  const amt = n(amount) || c.calc.due;
+  if (amt <= 0) fail("Amount must be above zero");
+  if (amt > c.calc.full - c.calc.paid + 0.5) fail(`Only ₹${r2(c.calc.full - c.calc.paid)} is left on this commission`);
+  await E.CommissionPayment.create({ commission_id: c.id, contractor_id: c.contractor_id || "", referrer_name: c.referrer_name, invoice_number: c.invoice_number, order_number: c.order_number, amount: amt, date: dateOk(date), mode, reference, notes });
+  const after = (await commissionRows()).find((r) => r.id === c.id);
+  return { paid_to: c.referrer_name, invoice: c.invoice_number, amount: amt, still_due: after.calc.due, state: after.calc.state };
 }

@@ -78,10 +78,10 @@ Also set:
 
 Anyone who has this URL has full owner access. Keep it private. To revoke it, change `LECASA_MCP_KEY` in Cloudflare and redeploy, then update the connector URL.
 
-### What Claude can do with it (78 tools)
+### What Claude can do with it (80 tools)
 
 - **Overview:** sales and dues this month, overdue invoices, low stock, sites needing attention, who is on site.
-- **Orders:** record who gave an order, how it came in and who took it, move it through production to delivery, make the invoice from it, list orders not yet invoiced, and mark invoices sent to the client or list the ones not sent.
+- **Orders:** record who gave an order, how it came in and who took it, move it through production to delivery, make the invoice from it, list orders not yet invoiced, and mark invoices sent to the client or list the ones not sent. Set commission on an order for the contractor or agent who brought it, list commission due, and pay it.
 - **Clients, suppliers and billing:** add or edit clients and suppliers, client list with balances and credit limits, GST invoices (numbering, CGST/SGST or IGST, stock out), record or remove payments, cancel invoices (stock back), client statements, e-way bills linked to invoices, sales and GST report by month, day or client.
 - **Stock:** add products with opening stock, stock in, out and physical counts, low-stock list, stock register.
 - **Staff:** add staff, mark attendance for a day (or everyone present but a few), attendance report, payroll for a month, edit a salary sheet, mark salary paid, advances and other payments, a person's month-by-month ledger.

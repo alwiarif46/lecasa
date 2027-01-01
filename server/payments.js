@@ -184,10 +184,10 @@ export async function listPayees({ include_inactive = false } = {}) {
 
 /* ---------- Payouts (money out) ---------- */
 
-const PURPOSES = ["salary", "advance", "contractor", "vendor", "refund", "other"];
+const PURPOSES = ["salary", "advance", "contractor", "commission", "vendor", "refund", "other"];
 const pub = (p) => p;
 
-export async function requestPayout({ payee, amount, purpose = "other", mode, provider, note = "", month, job, requested_by = "owner" }) {
+export async function requestPayout({ payee, amount, purpose = "other", mode, provider, note = "", month, job, commission, requested_by = "owner" }) {
   const pe = await resolve("Payee", payee, { label: "payee" });
   if (pe.active === false) fail("That payee is switched off");
   const amt = Math.round(n(amount) * 100) / 100;
@@ -202,9 +202,14 @@ export async function requestPayout({ payee, amount, purpose = "other", mode, pr
     const j = await E.ContractorJob.get(job).catch(() => fail("Job not found"));
     if (pe.ref_type !== "contractor" || j.contractor_id !== pe.ref_id) fail("That job is not this contractor's");
   }
+  if (commission) {
+    const c = await E.Commission.get(commission).catch(() => fail("Commission not found"));
+    if (pe.ref_type === "contractor" && c.contractor_id && c.contractor_id !== pe.ref_id) fail("That commission belongs to someone else");
+    purpose = "commission";
+  }
   return pub(await E.Payout.create({
     payee_id: pe.id, payee_name: pe.name, ref_type: pe.ref_type, ref_id: pe.ref_id || "", amount: amt, purpose, mode: m, provider: prov,
-    narration: note.slice(0, 30), note, month: month || "", job_id: job || "", status: "awaiting_approval", requested_by, requested_at: new Date().toISOString(), ledger_done: "no",
+    narration: note.slice(0, 30), note, month: month || "", job_id: job || "", commission_id: commission || "", status: "awaiting_approval", requested_by, requested_at: new Date().toISOString(), ledger_done: "no",
   }));
 }
 
@@ -275,7 +280,10 @@ async function postToLedger(p) {
   const date = todayISO();
   const ref = `${p.provider === "razorpay" ? "Razorpay" : "PayU"} ${p.utr || p.provider_id || p.id}`;
   let rec;
-  if (p.ref_type === "staff" && p.ref_id) {
+  if (p.purpose === "commission" && p.commission_id) {
+    const c = await E.Commission.get(p.commission_id).catch(() => null);
+    rec = await E.CommissionPayment.create({ commission_id: p.commission_id, contractor_id: c?.contractor_id || "", referrer_name: c?.referrer_name || p.payee_name, invoice_number: c?.invoice_number || "", order_number: c?.order_number || "", amount: n(p.amount), date, mode: "bank", reference: ref, notes: `Payout ${p.id}` });
+  } else if (p.ref_type === "staff" && p.ref_id) {
     const s = await E.Staff.get(p.ref_id).catch(() => null);
     rec = await E.StaffPayment.create({ staff_id: p.ref_id, staff_name: s?.name || p.payee_name, amount: n(p.amount), date, type: p.purpose === "advance" ? "advance" : p.purpose === "salary" ? "salary" : "other", mode: "bank", month: p.month || date.slice(0, 7), reference: ref, notes: `Payout ${p.id}` });
   } else if (p.ref_type === "contractor" && p.ref_id) {

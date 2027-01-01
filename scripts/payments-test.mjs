@@ -132,6 +132,18 @@ check(chk.payouts.some((p) => p.id === req4.id && p.status === "failed"), "faile
 const exp = (await tool("find_records", { entity: "Expense", where: { paid_to: "ClearView Glass" } })).data;
 check(exp.count === 0, "no expense for the failed payout");
 
+// Commission paid by bank
+const cord = (await tool("save_order", { party: "Greenfield", ordered_by_name: "Asif Lone", description: "Club doors", commission_to: "Rafiq", commission_basis: "fixed", commission_rate: 2000, commission_due_on: "invoice" })).data;
+await tool("create_invoice", { order: cord.order_number, items: [{ description: "Door", qty: 1, rate: 20000, gst_rate: 18 }] });
+const cm = (await tool("list_commissions", { referrer: "Rafiq", due_only: true })).data.commissions[0];
+const cReq = (await tool("request_payout", { payee: upiPayee.id, amount: 2000, commission: cm.id, provider: "payu" })).data;
+check(cReq.purpose === "commission", "commission payout prepared", cReq.purpose);
+await api({ action: "payout_approve", id: cReq.id, pin: "4321" }, T);
+await mock("/test/payu/payout", { merchantRefId: cReq.id, txnStatus: "SUCCESS", bank: "BANKREF77" });
+await tool("check_payouts");
+const cAfter = (await tool("list_commissions", { referrer: "Rafiq" })).data.commissions.find((x) => x.id === cm.id);
+check(cAfter.paid === 2000 && cAfter.state === "paid", "commission marked paid after the bank confirms", `${cAfter.paid} ${cAfter.state}`);
+
 // Staff cannot touch payments
 await tool("save_staff", { name: "Bilal Ahmad", monthly_salary: 18000 });
 await tool("save_login", { phone: "9000000002", role: "staff", staff: "Bilal", pin: "1111" });

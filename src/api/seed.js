@@ -120,7 +120,8 @@ export function seedData() {
   const withCons = { ...withSites, ...seedContractors(withSites) };
   const withChk = { ...withCons, ...seedCheckins(withCons) };
   const withUsers = { ...withChk, ...seedUsers(withChk) };
-  return { ...withUsers, ...seedOrders(withUsers) };
+  const withOrders = { ...withUsers, ...seedOrders(withUsers) };
+  return { ...withOrders, ...seedCommissions(withOrders) };
 }
 
 // Sample sites, built from whatever parties and staff exist.
@@ -299,4 +300,24 @@ export function seedOrders(data) {
     return { ...i, ...sent, ...(ord ? { order_id: ord.id, order_number: ord.order_number, ordered_by: ord.ordered_by_name, ordered_by_phone: ord.ordered_by_phone, received_via: ord.received_via } : {}) };
   });
   return { Order: rows, Invoice: invoices };
+}
+
+// Sample commission: Rafiq brought the Greenfield Block A order (3% before GST, as the client pays).
+export function seedCommissions(data) {
+  const cons = data.Contractor || [];
+  const rafiq = cons.find((c) => c.name === "Rafiq Dar");
+  const mohan = cons.find((c) => c.name === "Mohan Lal");
+  const now = new Date().toISOString();
+  const terms = (c, rate) => (c ? { commission_basis: "pct_taxable", commission_rate: rate, commission_due_on: "payment", commission_to_contractor_id: c.id, commission_to_name: c.name, commission_to_phone: c.phone || "" } : {});
+  const orders = (data.Order || []).map((o) => (o.id === "ord-seed1" ? { ...o, ...terms(rafiq, 3) } : o.id === "ord-seed4" ? { ...o, ...terms(mohan, 2) } : o));
+  const o1 = orders.find((o) => o.id === "ord-seed1");
+  const inv = o1?.invoice_id ? (data.Invoice || []).find((i) => i.id === o1.invoice_id) : null;
+  const rows = [];
+  if (o1 && inv && rafiq) {
+    rows.push({
+      id: "com-seed1", created_date: now, updated_date: now, created_by_id: "local-owner", order_id: o1.id, order_number: o1.order_number, invoice_id: inv.id, invoice_number: inv.invoice_number, party_name: inv.party_name,
+      contractor_id: rafiq.id, referrer_name: rafiq.name, referrer_phone: rafiq.phone || "", commission_basis: "pct_taxable", commission_rate: 3, commission_due_on: "payment", status: "active",
+    });
+  }
+  return { Order: orders, Commission: rows, CommissionPayment: [] };
 }

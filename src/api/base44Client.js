@@ -1,7 +1,7 @@
 // Local stand-in for the Base44 SDK. Same calls (entities.X.filter/get/create/update/delete/bulkCreate),
 // stored in this browser's localStorage. Swap back to createClient from @base44/sdk to use Base44 again.
 import { IS_REMOTE, remoteClient } from "@/api/remote";
-import { seedData, seedSites, seedContractors, seedCheckins, seedUsers, seedOrders, SEED_SITE_POINTS } from "@/api/seed";
+import { seedData, seedSites, seedContractors, seedCheckins, seedUsers, seedOrders, seedCommissions, SEED_SITE_POINTS } from "@/api/seed";
 
 const KEY = "lecasa-erp-db-v1";
 let db = null;
@@ -40,6 +40,10 @@ function load() {
   }
   if (!db.Order) {
     Object.assign(db, seedOrders(db));
+    save();
+  }
+  if (!db.Commission) {
+    Object.assign(db, seedCommissions(db));
     save();
   }
   return db;

@@ -16,6 +16,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatDate, inr, todayISO } from "@/lib/format";
 import { ORDER_STATUS, OPEN_ORDER, RECEIVED_VIA, nextOrderNumber, orderStatus, sendState } from "@/lib/orders";
 import { cn } from "@/lib/utils";
+import { CommissionFields, CommissionTable, useCommissionData, commissionTotals } from "@/components/commissions/Commissions";
+import { commissionFromOrder, termsText } from "@/lib/commission";
 
 export const OrdersRoute = page("/orders", OrdersPage);
 
@@ -33,11 +35,16 @@ function OrdersPage() {
   const parties = useCollection("Party", { sort: "name", limit: 2000 });
   const staff = useCollection("Staff", { sort: "name", limit: 2000 });
   const sites = useCollection("Site", { sort: "name", limit: 2000 });
+  const contractors = useCollection("Contractor", { sort: "name", limit: 2000 });
+  const comm = useCommissionData();
   const [filter, setFilter] = useState("open");
   const [search, setSearch] = useState("");
   const [edit, setEdit] = useState(null);
   const invOf = useMemo(() => Object.fromEntries(invoices.items.map((i) => [i.id, i])), [invoices.items]);
-  const reload = () => [orders, invoices].forEach((c) => c.reload());
+  const reload = () => {
+    [orders, invoices].forEach((c) => c.reload());
+    comm.reload();
+  };
 
   const count = (k) => orders.items.filter((o) => FILTERS[k].test(o, invOf[o.invoice_id])).length;
   const shown = orders.items
@@ -70,7 +77,7 @@ function OrdersPage() {
         <StatCard label="Open orders" value={count("open")} hint={inr(orders.items.filter(OPEN_ORDER).reduce((s, o) => s + Number(o.estimated_value || 0), 0)) + " expected"} icon={ClipboardList} onClick={() => show("open")} active={filter === "open"} />
         <StatCard label="Delivered, not invoiced" value={count("to_invoice")} hint="Make the invoice" icon={PackageCheck} tone={count("to_invoice") ? "clay" : undefined} onClick={() => show("to_invoice")} active={filter === "to_invoice"} />
         <StatCard label="Invoice not sent" value={count("unsent")} hint="From orders" icon={Send} tone={count("unsent") ? "clay" : undefined} onClick={() => show("unsent")} active={filter === "unsent"} />
-        <StatCard label="All invoices not sent" value={unsentInvoices.length} hint="Including walk-in sales" icon={FileText} onClick={() => navigate({ to: "/invoices", search: { sent: "no" } })} />
+        <StatCard label="Commission due" value={inr(commissionTotals(comm.rows).due)} hint={`${unsentInvoices.length} invoice${unsentInvoices.length === 1 ? "" : "s"} not sent to clients`} icon={FileText} tone={commissionTotals(comm.rows).due > 0 ? "clay" : undefined} onClick={() => document.getElementById("commissions")?.scrollIntoView({ behavior: "smooth" })} />
       </div>
 
       <div id="order-list" className="mt-6 scroll-mt-20">
@@ -118,6 +125,7 @@ function OrdersPage() {
                           <p className="font-semibold">{o.party_name}</p>
                           <p className="text-[12px] text-muted-foreground">{o.ordered_by_name || "—"}{o.ordered_by_phone ? <a href={`tel:${o.ordered_by_phone}`} className="ml-1 inline-flex items-center gap-0.5 hover:underline"><Phone className="h-3 w-3" />{o.ordered_by_phone}</a> : null}</p>
                           <p className="text-[12px] text-muted-foreground">{RECEIVED_VIA.find((r) => r.value === o.received_via)?.label || "—"}{o.received_by_name ? ` · taken by ${o.received_by_name}` : ""}</p>
+                          {o.commission_basis ? <p className="mt-0.5 text-[12px] font-semibold text-clay">Commission: {o.commission_to_name} · {termsText(o)}</p> : null}
                         </td>
                         <td className="px-5 py-3">
                           <p className="max-w-[260px]">{o.description}</p>
@@ -157,14 +165,18 @@ function OrdersPage() {
         </TableCard>
       </div>
 
-      <OrderDialog open={!!edit} onOpenChange={(o) => !o && setEdit(null)} record={edit?.id ? edit : null} orders={orders.items} parties={parties.items} staff={staff.items} sites={sites.items} onSaved={reload} />
+      <div id="commissions" className="mt-6 scroll-mt-20">
+        <CommissionTable rows={comm.rows} title="Commission on orders" onChanged={reload} emptyText="Tick 'Commission is payable' on an order. It appears here once the invoice is made." />
+      </div>
+
+      <OrderDialog open={!!edit} onOpenChange={(o) => !o && setEdit(null)} record={edit?.id ? edit : null} orders={orders.items} parties={parties.items} staff={staff.items} sites={sites.items} contractors={contractors.items} onSaved={reload} />
     </>
   );
 }
 
-const BLANK = { party_id: "", ordered_by_name: "", ordered_by_phone: "", received_via: "call", received_by_staff_id: "", order_date: "", needed_by: "", description: "", estimated_value: "", site_id: "", status: "new", notes: "" };
+const BLANK = { party_id: "", ordered_by_name: "", ordered_by_phone: "", received_via: "call", received_by_staff_id: "", order_date: "", needed_by: "", description: "", estimated_value: "", site_id: "", status: "new", notes: "", commission_basis: "", commission_rate: "", commission_due_on: "payment", commission_to_contractor_id: "", commission_to_name: "", commission_to_phone: "" };
 
-export function OrderDialog({ open, onOpenChange, record, orders = [], parties = [], staff = [], sites = [], onSaved }) {
+export function OrderDialog({ open, onOpenChange, record, orders = [], parties = [], staff = [], sites = [], contractors = [], onSaved }) {
   const [form, setForm] = useState(BLANK);
   const [saving, setSaving] = useState(false);
   useEffect(() => {
@@ -181,16 +193,30 @@ export function OrderDialog({ open, onOpenChange, record, orders = [], parties =
     if (!form.party_id) return toast.error("Pick the client");
     if (!form.ordered_by_name.trim()) return toast.error("Who gave the order?");
     if (!form.description.trim()) return toast.error("Write what was ordered");
+    if (form.commission_basis && !(form.commission_to_contractor_id || form.commission_to_name.trim())) return toast.error("Who gets the commission?");
+    if (form.commission_basis && !(Number(form.commission_rate) > 0)) return toast.error("Enter the commission rate or amount");
+    if (form.commission_basis && form.commission_basis !== "fixed" && Number(form.commission_rate) > 50) return toast.error("Commission over 50% looks wrong");
     setSaving(true);
     try {
       const party = parties.find((p) => p.id === form.party_id);
       const site = sites.find((s) => s.id === form.site_id);
       const taker = staff.find((s) => s.id === form.received_by_staff_id);
+      const { _commission_who, ...clean } = form;
       const payload = {
-        ...form, party_name: party?.name || "", site_name: site?.name || "", received_by_name: taker?.name || "",
+        ...clean, commission_rate: Number(form.commission_rate) || 0, commission_to_name: form.commission_to_name.trim(), party_name: party?.name || "", site_name: site?.name || "", received_by_name: taker?.name || "",
         estimated_value: Number(form.estimated_value) || 0, ordered_by_name: form.ordered_by_name.trim(), description: form.description.trim(),
       };
-      if (record?.id) await base44.entities.Order.update(record.id, payload);
+      if (record?.id) {
+        await base44.entities.Order.update(record.id, payload);
+        // Keep an existing commission in step with the order's terms.
+        const [c] = await base44.entities.Commission.filter({ order_id: record.id }, { limit: 1 });
+        if (c) await base44.entities.Commission.update(c.id, { commission_basis: payload.commission_basis, commission_rate: payload.commission_rate, commission_due_on: payload.commission_due_on, contractor_id: payload.commission_to_contractor_id, referrer_name: payload.commission_to_name, referrer_phone: payload.commission_to_phone, status: payload.commission_basis ? "active" : "cancelled" });
+        else if (record.invoice_id && payload.commission_basis) {
+          const inv = await base44.entities.Invoice.get(record.invoice_id).catch(() => null);
+          const row = inv ? commissionFromOrder({ ...record, ...payload }, inv) : null;
+          if (row) await base44.entities.Commission.create(row);
+        }
+      }
       else await base44.entities.Order.create({ ...payload, order_number: nextOrderNumber(orders.map((o) => o.order_number), form.order_date || todayISO()) });
       toast.success(record?.id ? "Order updated" : "Order saved");
       onOpenChange(false);
@@ -223,6 +249,7 @@ export function OrderDialog({ open, onOpenChange, record, orders = [], parties =
         <Field label="Site (optional)"><Picker id="ord-site" value={form.site_id} onChange={setVal("site_id")} placeholder="None" options={sites.map((s) => ({ value: s.id, label: s.name }))} /></Field>
         {record ? <Field label="Status"><Picker id="ord-status" value={form.status} onChange={setVal("status")} options={ORDER_STATUS.filter((s) => s.value !== "invoiced" || record.invoice_id)} /></Field> : null}
         <Field label="Notes" className={record ? "" : "col-span-2"}><Input id="ord-notes" value={form.notes} onChange={set("notes")} /></Field>
+        <CommissionFields form={form} setForm={setForm} contractors={contractors} />
       </div>
       {record && !record.invoice_id ? (
         <button type="button" onClick={remove} className="mt-2 inline-flex items-center gap-1.5 text-[12px] text-destructive hover:underline"><Trash2 className="h-3.5 w-3.5" /> Delete this order</button>

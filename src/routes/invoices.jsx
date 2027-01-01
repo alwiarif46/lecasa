@@ -19,6 +19,7 @@ import {
 import { formatDate, inr, todayISO } from "@/lib/format";
 import { computeTotals, lineAmount, nextInvoiceNumber } from "@/lib/invoice";
 import { SEND_VIA, sendState, sendViaLabel, waText } from "@/lib/orders";
+import { commissionFor, commissionFromOrder, termsText } from "@/lib/commission";
 import { cn } from "@/lib/utils";
 
 export const InvoicesRoute = page("/invoices", InvoicesPage);
@@ -218,7 +219,11 @@ function NewInvoicePage() {
         notes,
         ...(order ? { order_id: order.id, order_number: order.order_number, ordered_by: order.ordered_by_name || "", ordered_by_phone: order.ordered_by_phone || "", received_via: order.received_via || "" } : {}),
       });
-      if (order) await base44.entities.Order.update(order.id, { status: "invoiced", invoice_id: created.id, invoice_number: created.invoice_number }).catch(() => {});
+      if (order) {
+        await base44.entities.Order.update(order.id, { status: "invoiced", invoice_id: created.id, invoice_number: created.invoice_number }).catch(() => {});
+        const c = commissionFromOrder(order, created);
+        if (c) await base44.entities.Commission.create(c).catch(() => {});
+      }
     } catch {
       toast.error("Could not create this invoice");
       setSaving(false);
@@ -374,6 +379,8 @@ function InvoiceDetailPage() {
   }, [invoiceId, version]);
 
   const { items: payments, reload: reloadPayments } = useCollection("Payment", { query: { invoice_id: invoiceId }, sort: "-date" });
+  const commission = useCollection("Commission", { query: { invoice_id: invoiceId }, limit: 1 }).items[0];
+  const commissionPays = useCollection("CommissionPayment", { query: { commission_id: commission?.id || "-" }, limit: 500 }).items;
   const [partyPhone, setPartyPhone] = useState("");
   const [partyEmail, setPartyEmail] = useState("");
   useEffect(() => {
@@ -472,6 +479,7 @@ function InvoiceDetailPage() {
             <Meta label="Place of supply" value={invoice.place_of_supply || "—"} />
             {invoice.eway_bill_number ? <Meta label="E-way bill" value={invoice.eway_bill_number} /> : null}
             {invoice.order_number ? <Meta label="Order" value={`${invoice.order_number}${invoice.ordered_by ? ` · ${invoice.ordered_by}` : ""}`} /> : null}
+            {commission ? <Meta label="Commission" value={`${commission.referrer_name} · ${termsText(commission)} · ${inr(commissionFor(commission, invoice, commissionPays).full)}`} /> : null}
           </div>
         </div>
 
