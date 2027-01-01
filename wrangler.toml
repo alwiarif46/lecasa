@@ -2,3 +2,8 @@ name = "lecasa"
 pages_build_output_dir = "dist"
 compatibility_date = "2025-06-01"
 compatibility_flags = ["nodejs_compat"]
+
+# Cloudflare Hyperdrive in front of Supabase (handles Supabase's TLS and pools connections).
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "0a982a0e912c4b938a421f98159ef1ff"

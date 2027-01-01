@@ -48,7 +48,8 @@ export async function withDb(databaseUrl, fn) {
   const { default: pg } = await import("pg");
   const client = new pg.Client({
     connectionString: databaseUrl,
-    ssl: /localhost|127\.0\.0\.1/.test(databaseUrl) ? false : { rejectUnauthorized: false },
+    // Local and Hyperdrive connections are plain; Hyperdrive itself speaks TLS to Supabase.
+    ssl: /localhost|127\.0\.0\.1|\.hyperdrive\.local/.test(databaseUrl) ? false : { rejectUnauthorized: false },
   });
   await client.connect();
   const run = (sql, params) => (params?.length ? client.query(sql, params) : client.query(sql));

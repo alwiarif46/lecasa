@@ -9,6 +9,9 @@ function loadEnv(env = {}) {
   setTimezone(env);
 }
 
+// Prefer the Hyperdrive binding on Cloudflare (it handles Supabase's TLS); fall back to DATABASE_URL.
+const dbUrl = (env = {}) => env.HYPERDRIVE?.connectionString || process.env.DATABASE_URL;
+
 const json = (status, body) =>
   new Response(body == null ? null : JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 
@@ -23,7 +26,7 @@ export async function dataRequest(request, env) {
   }
   const headers = { authorization: request.headers.get("authorization") || "" };
   try {
-    const out = await withDb(process.env.DATABASE_URL, () => handleData(body, headers));
+    const out = await withDb(dbUrl(env), () => handleData(body, headers));
     return json(out.status, out.json);
   } catch (err) {
     if (!err.status) console.error(err);
@@ -70,7 +73,7 @@ export async function mcpRequest(request, env, key) {
   }
   const messages = Array.isArray(payload) ? payload : [payload];
   try {
-    return await withDb(process.env.DATABASE_URL, async () => {
+    return await withDb(dbUrl(env), async () => {
       const server = buildServer();
       const transport = new OneShotTransport();
       await server.connect(transport);
@@ -91,7 +94,7 @@ export async function webhookRequest(request, env, provider) {
   if (request.method !== "POST") return new Response("POST only", { status: 405 });
   const raw = await request.text();
   try {
-    const out = await withDb(process.env.DATABASE_URL, async () => {
+    const out = await withDb(dbUrl(env), async () => {
       if (provider === "razorpay") return razorpayWebhook(raw, request.headers.get("x-razorpay-signature") || "");
       if (provider === "payu") {
         let body = {};
