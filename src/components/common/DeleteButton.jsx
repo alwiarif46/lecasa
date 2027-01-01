@@ -13,7 +13,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
-export default function DeleteButton({ entity, id, label = "record", onDeleted, description }) {
+export default function DeleteButton({ entity, id, label = "record", onDeleted, description, blockedReason = "" }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -35,7 +35,7 @@ export default function DeleteButton({ entity, id, label = "record", onDeleted, 
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => (blockedReason ? toast.error(blockedReason) : setOpen(true))}
         aria-label={`Delete ${label}`}
         className="rounded-md p-2 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
       >

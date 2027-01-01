@@ -104,8 +104,11 @@ export async function upsertParty(input) {
 
 export async function partyStatement(ref) {
   const party = await resolve("Party", ref, { label: "party" });
-  const invoices = (await E.Invoice.filter({ party_id: party.id }, { ...ALL, sort: "invoice_date" })).filter((i) => i.status !== "cancelled");
-  const payments = await E.Payment.filter({ party_name: party.name }, { ...ALL, sort: "date" });
+  // Older invoices may carry only the name; payments follow their invoice, so a renamed party keeps its history.
+  const [byId, byName] = await Promise.all([E.Invoice.filter({ party_id: party.id }, { ...ALL, sort: "invoice_date" }), E.Invoice.filter({ party_name: party.name }, { ...ALL, sort: "invoice_date" })]);
+  const seen = new Set();
+  const invoices = [...byId, ...byName.filter((i) => !i.party_id || i.party_id === party.id)].filter((i) => i.status !== "cancelled" && !seen.has(i.id) && seen.add(i.id)).sort((a, b) => String(a.invoice_date).localeCompare(String(b.invoice_date)));
+  const payments = invoices.length ? await E.Payment.filter({ invoice_id: { $in: invoices.map((i) => i.id) } }, { ...ALL, sort: "date" }) : [];
   const billed = invoices.reduce((s, i) => s + n(i.total), 0);
   const paid = invoices.reduce((s, i) => s + n(i.paid_amount), 0);
   const discounted = invoices.reduce((s, i) => s + n(i.settled_discount), 0);

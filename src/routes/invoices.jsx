@@ -158,6 +158,10 @@ function NewInvoicePage() {
   const { items: staffList } = useCollection("Staff", { limit: 2000, sort: "name" });
   const [notes, setNotes] = useState("");
   const orderId = useRouterState({ select: (s) => s.location.search?.order });
+  const fromParty = useRouterState({ select: (s) => s.location.search?.party });
+  useEffect(() => {
+    if (fromParty && !orderId) setPartyId(String(fromParty));
+  }, [fromParty, orderId]);
   const [order, setOrder] = useState(null);
   useEffect(() => {
     if (!orderId) return;
@@ -270,7 +274,7 @@ function NewInvoicePage() {
     }
     toast.success(`Invoice ${created.invoice_number} created`);
     setSaving(false);
-    navigate({ to: "/invoices/$invoiceId", params: { invoiceId: created.id } });
+    navigate({ to: "/invoices/$invoiceId", params: { invoiceId: created.id }, search: fromParty ? { party: String(fromParty) } : {} });
   };
 
   return (
@@ -279,7 +283,7 @@ function NewInvoicePage() {
         eyebrow="Billing"
         title="New invoice"
         description={order ? `For order ${order.order_number} from ${order.party_name}, given by ${order.ordered_by_name || "—"}.` : "Pick a party, add the doors and windows supplied, and the tax is worked out for you."}
-        actions={<Button variant="outline" className="gap-1.5" onClick={() => navigate({ to: "/invoices" })}><ArrowLeft className="h-4 w-4" /> Back</Button>}
+        actions={<Button variant="outline" className="gap-1.5" onClick={() => (fromParty ? navigate({ to: "/parties/$partyId", params: { partyId: String(fromParty) }, search: { tab: "documents" } }) : navigate({ to: "/invoices" }))}><ArrowLeft className="h-4 w-4" /> Back</Button>}
       />
       <form onSubmit={submit} className="space-y-6">
         <div className="panel p-5">
@@ -397,6 +401,8 @@ function Row({ label, value }) {
 
 function InvoiceDetailPage() {
   const { invoiceId } = InvoiceDetailRoute.useParams();
+  const backParty = useRouterState({ select: (s) => s.location.search?.party });
+  const backTab = useRouterState({ select: (s) => s.location.search?.ptab }) || "documents";
   const [invoice, setInvoice] = useState(null);
   const [loading, setLoading] = useState(true);
   const [payOpen, setPayOpen] = useState(false);
@@ -483,7 +489,11 @@ function InvoiceDetailPage() {
           description={`${invoice.party_name} · ${formatDate(invoice.invoice_date)}`}
           actions={
             <>
-              <Button asChild variant="outline" className="gap-1.5"><Link to="/invoices"><ArrowLeft className="h-4 w-4" /> All invoices</Link></Button>
+              {backParty ? (
+                <Button asChild variant="outline" className="gap-1.5"><Link to="/parties/$partyId" params={{ partyId: String(backParty) }} search={{ tab: backTab }}><ArrowLeft className="h-4 w-4" /> {invoice.party_name || "Party"}</Link></Button>
+              ) : (
+                <Button asChild variant="outline" className="gap-1.5"><Link to="/invoices"><ArrowLeft className="h-4 w-4" /> All invoices</Link></Button>
+              )}
               <Button variant="outline" className="gap-1.5" onClick={() => window.print()}><Printer className="h-4 w-4" /> Print</Button>
               {balance > 0 ? <Button className="gap-1.5" onClick={() => setPayOpen(true)}><IndianRupee className="h-4 w-4" /> Record payment</Button> : null}
             </>
