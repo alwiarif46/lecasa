@@ -25,7 +25,7 @@ export function seedData() {
 
   const parties = [
     rec({ name: "Shreeji Interiors", contact_person: "Mehul Shah", phone: "98250 55501", gstin: "24ABCDE1234F1Z5", billing_address: "12 Ring Road", city: "Surat", state: "Gujarat", pincode: "395002", credit_limit: 300000, opening_balance: 0, status: "active" }),
-    rec({ name: "Greenfield Builders", contact_person: "Asif Lone", phone: "94190 55502", gstin: "01AAFCG5521K1Z2", billing_address: "Rajbagh", city: "Srinagar", state: "Jammu and Kashmir", pincode: "190008", credit_limit: 500000, opening_balance: 0, status: "active" }),
+    rec({ name: "Greenfield Builders", contact_person: "Asif Lone", phone: "94190 55502", gstin: "01AAFCG5521K1ZW", billing_address: "Rajbagh", city: "Srinagar", state: "Jammu and Kashmir", pincode: "190008", credit_limit: 500000, opening_balance: 0, status: "active" }),
     rec({ name: "Kapoor Residence", contact_person: "Ritu Kapoor", phone: "98110 55503", billing_address: "Sector 50", city: "Noida", state: "Uttar Pradesh", pincode: "201301", status: "active" }),
   ];
   const suppliers = [

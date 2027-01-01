@@ -29,7 +29,7 @@ await t("save_staff", { name: "Bilal Ahmad", role: "Supervisor", phone: "7006055
 await t("save_staff", { name: "Sanjay Kumar", role: "Fitter", monthly_salary: 16000 });
 await t("save_staff", { name: "Faisal Mir", role: "Helper", daily_wage: 550 });
 await t("save_staff", { name: "No Pay" }, true);
-await t("save_party", { name: "Greenfield Builders", gstin: "01AAFCG5521K1Z2", city: "Srinagar", state: "Jammu and Kashmir" });
+await t("save_party", { name: "Greenfield Builders", gstin: "01AAFCG5521K1ZW", city: "Srinagar", state: "Jammu and Kashmir" });
 await t("save_party", { name: "greenfield builders" }, true);
 await t("save_product", { name: "Casement Door 7x3 ft", unit: "pcs", hsn_code: "3925", gst_rate: 18, selling_price: 19500, stock_qty: 5, min_stock: 2 });
 await t("save_product", { name: "Toughened Glass 5mm", unit: "sqft", gst_rate: 18, selling_price: 95, stock_qty: 140, min_stock: 200 });
@@ -183,6 +183,41 @@ await t("party_statement", { party: "Greenfield Builders", from: today });
 await t("list_sales_documents", { party: "Greenfield Builders" });
 await t("update_record", { entity: "Advance", id: adv.id, changes: { amount: 1 } }, true);
 await t("delete_record", { entity: "Advance", id: adv.id, confirm: true }, true);
+await t("sales_report", {});
+
+// Proforma -> invoice, credit note, challan, party payment
+await t("save_party", { name: "Bad GST Co", gstin: "27AAPFU0939F1ZX" }, true);
+await t("save_party", { name: "Valid GST Co", gstin: "27AAPFU0939F1ZV" });
+const pf = await t("create_proforma", { party: "Valid GST Co", items: [{ description: "Sliding window 5x4", qty: 4, rate: 9800, gst_rate: 18, unit: "pcs" }, { product: "Casement Door 7x3 ft", qty: 1 }], discount: 1000 });
+await t("set_proforma_status", { proforma: pf.proforma_number, status: "sent" });
+const conv = await t("convert_proforma", { proforma: pf.proforma_number });
+await t("convert_proforma", { proforma: pf.proforma_number }, true);
+if (conv.invoice.total !== pf.total) { failures += 1; console.log(`FAIL invoice total ${conv.invoice.total} != proforma ${pf.total}`); } else console.log(`     invoice ${conv.invoice.number} total ${conv.invoice.total} = proforma total`);
+const cnDry = await t("create_credit_note", { invoice: conv.invoice.number, lines: [{ description: "sliding", qty: 1 }], reason: "return", dry_run: true });
+await t("create_credit_note", { invoice: conv.invoice.number, lines: [{ description: "sliding", qty: 5 }] }, true);
+const cn = await t("create_credit_note", { invoice: conv.invoice.number, lines: [{ description: "sliding", qty: 1 }], reason: "return" });
+const inv2 = await t("get_invoice", { invoice: conv.invoice.number });
+if (Math.abs(inv2.balance - (conv.invoice.total - cn.total)) > 0.5) { failures += 1; console.log(`FAIL balance after credit ${inv2.balance}`); } else console.log(`     credit ${cn.total} (taxable ${cn.taxable}, with the invoice discount carried) -> balance ${inv2.balance}`);
+await t("cancel_invoice", { invoice: conv.invoice.number }, true);
+const dc = await t("create_challan", { invoice: conv.invoice.number, vehicle_number: "jk01ab1234", driver_name: "Rashid" });
+await t("update_challan", { challan: dc.challan_number, status: "returned" }, true);
+await t("update_challan", { challan: dc.challan_number, status: "delivered", received_by: "Site engineer" });
+const payDry = await t("record_party_payment", { party: "Valid GST Co", amount: inv2.balance + 5000, dry_run: true });
+const ppay = await t("record_party_payment", { party: "Valid GST Co", amount: inv2.balance + 5000, mode: "bank", reference: "UTR-77" });
+if (ppay.kept_as_advance !== 5000 || Math.abs(ppay.balance_now + 5000) > 0.5) { failures += 1; console.log(`FAIL party payment split ${JSON.stringify(ppay)}`); } else console.log(`     paid ${inv2.balance} to the invoice, kept 5000 as advance, balance now ${ppay.balance_now}`);
+// Credit on the now-paid invoice becomes an advance
+const cn2 = await t("create_credit_note", { invoice: conv.invoice.number, lines: [{ line: 1, qty: 1 }], reason: "damage", restock: false });
+if (Math.abs(cn2.kept_as_advance - cn2.total) > 0.5) { failures += 1; console.log("FAIL paid-invoice credit should become advance"); } else console.log(`     credit ${cn2.total} on a paid invoice kept as advance`);
+const docs = await t("list_sales_documents", { party: "Valid GST Co" });
+const extraAdv = docs.advances.find((a) => a.source === "receipt");
+await t("cancel_credit_note", { credit_note: cn2.number });
+await t("cancel_advance", { advance: extraAdv.id });
+const st3 = await t("party_statement", { party: "Valid GST Co" });
+const open3 = st3.invoices.reduce((x, i) => x + i.balance, 0);
+if (Math.abs(st3.balance - (open3 - st3.advance_unused)) > 1) { failures += 1; console.log(`FAIL identity ${st3.balance} vs ${open3} - ${st3.advance_unused}`); } else console.log(`     after cancelling the credit note and the advance: balance ${st3.balance} = open ${open3} - advance ${st3.advance_unused}`);
+const parties = await t("list_parties", {});
+const vg = parties.find((x) => x.name === "Valid GST Co");
+await t("delete_record", { entity: "Party", id: vg.id, confirm: true }, true);
 await t("sales_report", {});
 
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");

@@ -9,7 +9,8 @@ import { dayStatus, distanceM, parseLocation, DEFAULT_RADIUS, DEFAULT_START } fr
 import { ROLES, hashPin, normalizePhone, validPin } from "../src/lib/auth.js";
 import { currentMonth, todayISO } from "../src/lib/format.js";
 import { agingBuckets, partyLedger, partySummary } from "../src/lib/ledger.js";
-import { advanceLeft, planAdvanceUse } from "../src/lib/docs.js";
+import { CHALLAN_PURPOSE, CREDIT_REASONS, advanceLeft, creditNoteTotals, creditableLines, nextDocNumber, planAdvanceUse, splitCredit } from "../src/lib/docs.js";
+import { allocatePayment, checkGstin } from "../src/lib/ledger.js";
 import { ORDER_STATUS, RECEIVED_VIA, SEND_VIA, OPEN_ORDER, nextOrderNumber, sendState } from "../src/lib/orders.js";
 import { COMMISSION_BASIS, COMMISSION_DUE_ON, commissionFor, commissionFromOrder, termsText } from "../src/lib/commission.js";
 
@@ -97,6 +98,12 @@ export async function overview() {
 export async function upsertParty(input) {
   const { id, ...f } = input;
   const data = clean({ ...f, credit_limit: f.credit_limit != null ? n(f.credit_limit) : undefined, opening_balance: f.opening_balance != null ? n(f.opening_balance) : undefined });
+  if (f.gstin != null) {
+    const g = checkGstin(f.gstin);
+    if (!g.ok) fail(g.error);
+    data.gstin = g.gstin;
+    if (g.state && !f.state && !id) data.state = g.state;
+  }
   if (id) return E.Party.update((await resolve("Party", id, { label: "party" })).id, data);
   if (!String(f.name || "").trim()) fail("Party name is required");
   const dup = (await E.Party.filter({}, ALL)).find((p) => p.name.toLowerCase() === f.name.trim().toLowerCase() || (f.gstin && p.gstin === f.gstin));
@@ -208,18 +215,10 @@ export async function adjustStock({ product, type, quantity, reference = "", par
 
 /* ---------- Invoices ---------- */
 
-const invSummary = (i) => ({ id: i.id, number: i.invoice_number, date: i.invoice_date, due_date: i.due_date, party: i.party_name, ordered_by: i.ordered_by || undefined, order: i.order_number || undefined, total: n(i.total), paid: n(i.paid_amount), balance: invoiceBalance(i), ...(n(i.discount) ? { discount: n(i.discount) } : {}), ...(n(i.settled_discount) ? { settled_discount: n(i.settled_discount) } : {}), status: i.status, sent: sendState(i).label });
+const invSummary = (i) => ({ id: i.id, number: i.invoice_number, date: i.invoice_date, due_date: i.due_date, party: i.party_name, ordered_by: i.ordered_by || undefined, order: i.order_number || undefined, total: n(i.total), paid: n(i.paid_amount), balance: invoiceBalance(i), ...(n(i.discount) ? { discount: n(i.discount) } : {}), ...(n(i.settled_discount) ? { settled_discount: n(i.settled_discount) } : {}), ...(n(i.credited_amount) ? { credit_notes: n(i.credited_amount) } : {}), ...(i.proforma_number ? { proforma: i.proforma_number } : {}), status: i.status, sent: sendState(i).label });
 
-export async function createInvoice(input) {
-  let { discount = 0 } = input;
-  const { invoice_date, due_date, items = [], tax_mode, place_of_supply, notes = "", invoice_number, affect_stock = true, paid_amount = 0, payment_mode = "bank", payment_reference = "" } = input;
-  let { party } = input;
-  const date = dateOk(invoice_date, "invoice_date");
-  const order = input.order ? await resolve("Order", input.order, { field: "order_number", label: "order" }) : null;
-  if (order?.invoice_id) fail(`Order ${order.order_number} already has invoice ${order.invoice_number}`);
-  if (order && !party) party = order.party_id;
-  const p = party ? await resolve("Party", party, { label: "party" }) : null;
-  if (order && p && order.party_id && order.party_id !== p.id) fail(`Order ${order.order_number} belongs to ${order.party_name}`);
+/** Item lines from {product | description, qty, rate?, unit?, hsn_code?, gst_rate?}; product by id or name. */
+async function buildLines(items = []) {
   if (!items.length) fail("Add at least one item");
   const products = await E.Product.filter({}, ALL);
   const lines = [];
@@ -242,6 +241,20 @@ export async function createInvoice(input) {
       gst_rate: it.gst_rate != null ? n(it.gst_rate) : n(prod?.gst_rate ?? 18),
     });
   }
+  return lines;
+}
+
+export async function createInvoice(input) {
+  let { discount = 0 } = input;
+  const { invoice_date, due_date, items = [], tax_mode, place_of_supply, notes = "", invoice_number, affect_stock = true, paid_amount = 0, payment_mode = "bank", payment_reference = "" } = input;
+  let { party } = input;
+  const date = dateOk(invoice_date, "invoice_date");
+  const order = input.order ? await resolve("Order", input.order, { field: "order_number", label: "order" }) : null;
+  if (order?.invoice_id) fail(`Order ${order.order_number} already has invoice ${order.invoice_number}`);
+  if (order && !party) party = order.party_id;
+  const p = party ? await resolve("Party", party, { label: "party" }) : null;
+  if (order && p && order.party_id && order.party_id !== p.id) fail(`Order ${order.order_number} belongs to ${order.party_name}`);
+  const lines = await buildLines(items);
   const gross = computeTotals(lines, 0, "intra").subtotal;
   let discType = "amount";
   let discValue = n(discount);
@@ -302,7 +315,7 @@ export async function cancelInvoice(ref) {
   const inv = await findInvoice(ref);
   if (inv.status === "cancelled") return { already: true, invoice: invSummary(inv) };
   const liveNotes = (await E.CreditNote.filter({ invoice_id: inv.id }, ALL)).filter((c) => c.status !== "cancelled");
-  if (liveNotes.length) fail(`Credit note ${liveNotes.map((c) => c.note_number).join(", ")} was made against ${inv.invoice_number}. Cancel it in the app first.`);
+  if (liveNotes.length) fail(`Credit note ${liveNotes.map((c) => c.note_number).join(", ")} was made against ${inv.invoice_number}. Cancel it first with cancel_credit_note.`);
   await E.Invoice.update(inv.id, { status: "cancelled" });
   const returned = [];
   const grouped = {};
@@ -399,8 +412,16 @@ export async function listInvoices({ status, party, from, to, limit = 50, sent }
 
 export async function getInvoice(ref) {
   const inv = await findInvoice(ref);
-  const payments = await E.Payment.filter({ invoice_id: inv.id }, { ...ALL, sort: "date" });
-  return { ...inv, payments };
+  const [payments, credit_notes, challans] = await Promise.all([
+    E.Payment.filter({ invoice_id: inv.id }, { ...ALL, sort: "date" }),
+    E.CreditNote.filter({ invoice_id: inv.id }, { ...ALL, sort: "date" }),
+    E.DeliveryChallan.filter({ invoice_id: inv.id }, { ...ALL, sort: "challan_date" }),
+  ]);
+  return {
+    ...inv, balance: invoiceBalance(inv), payments,
+    credit_notes: credit_notes.map((c) => ({ id: c.id, number: c.note_number, date: c.date, reason: c.reason, total: n(c.total), status: c.status })),
+    challans: challans.map((d) => ({ id: d.id, number: d.challan_number, date: d.challan_date, status: d.status })),
+  };
 }
 
 /* ---------- Staff, attendance, payroll ---------- */
@@ -1226,4 +1247,192 @@ export async function payCommission({ commission, referrer, invoice, amount, dat
   await E.CommissionPayment.create({ commission_id: c.id, contractor_id: c.contractor_id || "", referrer_name: c.referrer_name, invoice_number: c.invoice_number, order_number: c.order_number, amount: amt, date: dateOk(date), mode, reference, notes });
   const after = (await commissionRows()).find((r) => r.id === c.id);
   return { paid_to: c.referrer_name, invoice: c.invoice_number, amount: amt, still_due: after.calc.due, state: after.calc.state };
+}
+
+
+/* ---------- Party payment, proformas, credit notes, challans ---------- */
+
+/** One receipt from a party split over its unpaid invoices, oldest first (or only those named). The extra can be kept as advance. */
+export async function recordPartyPayment({ party, amount, date, mode = "bank", reference = "", notes = "", invoices: only, keep_extra_as_advance = true, dry_run = false }) {
+  const p = await resolve("Party", party, { label: "party" });
+  const v = r2(amount);
+  if (v <= 0) fail("Amount must be above zero");
+  const m = await partyMoney(p);
+  let ids = null;
+  if (only?.length) ids = (await Promise.all(only.map(findInvoice))).map((i) => (i.party_id && i.party_id !== p.id ? fail(`${i.invoice_number} belongs to ${i.party_name}`) : i.id));
+  const { parts, unplaced } = allocatePayment(m.invoices, v, ids);
+  const extra = unplaced >= 0.5 && keep_extra_as_advance && !ids ? unplaced : 0;
+  if (unplaced >= 0.5 && !extra) fail(ids ? `${unplaced} is more than the named invoices owe` : `${unplaced} is more than ${p.name} owes. Pass keep_extra_as_advance true to keep it as an advance.`);
+  const plan = { to_invoices: parts.map((x) => ({ invoice: x.invoice.invoice_number, amount: x.amount })), kept_as_advance: extra };
+  if (dry_run) return { dry_run: true, ...plan };
+  const d = dateOk(date);
+  for (const x of parts) {
+    const inv = await E.Invoice.get(x.invoice.id);
+    const amt = r2(Math.min(x.amount, invoiceBalance(inv)));
+    if (amt < 0.5) continue;
+    await E.Payment.create({ invoice_id: inv.id, invoice_number: inv.invoice_number, party_name: inv.party_name, amount: amt, date: d, mode, reference, notes: [notes, parts.length > 1 ? `Part of ${v} received from ${p.name}` : ""].filter(Boolean).join(" · ") });
+    const paid = n(inv.paid_amount) + amt;
+    await E.Invoice.update(inv.id, { paid_amount: paid, status: paymentStatus(inv, paid) });
+  }
+  if (extra) await E.Advance.create({ party_id: p.id, party_name: p.name, amount: extra, applied_amount: 0, date: d, mode, reference, notes: [notes, `Extra from a payment of ${v}`].filter(Boolean).join(" · "), source: "receipt", status: "active" });
+  return { ...plan, balance_now: partySummary({ ...(await partyMoney(p)), today: todayISO() }).balance };
+}
+
+export async function cancelAdvance({ advance }) {
+  const a = await E.Advance.get(advance);
+  if (a.status === "cancelled") return { already: true };
+  if ((a.source || "receipt") !== "receipt") fail("This advance came from a credit note. Cancel the credit note instead.");
+  if (n(a.applied_amount) >= 0.5) fail(`${n(a.applied_amount)} of it is already used on invoices. Remove those payments first (remove_invoice_payment).`);
+  return E.Advance.update(a.id, { status: "cancelled" });
+}
+
+const findProforma = (ref) => resolve("Proforma", ref, { field: "proforma_number", label: "proforma" });
+
+export async function createProforma({ party, items = [], proforma_date, valid_until, discount = 0, tax_mode, notes = "" }) {
+  const p = await resolve("Party", party, { label: "party" });
+  const lines = await buildLines(items);
+  const mode = tax_mode || "intra";
+  if (!["intra", "inter"].includes(mode)) fail("tax_mode must be intra or inter");
+  const gross = computeTotals(lines, 0, mode).subtotal;
+  const disc = Math.min(n(discount), gross);
+  const t = computeTotals(lines, disc, mode);
+  const date = dateOk(proforma_date, "proforma_date");
+  const validTill = valid_until ? dateOk(valid_until, "valid_until") : new Date(Date.parse(`${date}T00:00:00Z`) + 15 * 86400000).toISOString().slice(0, 10);
+  const all = await E.Proforma.filter({}, ALL);
+  return E.Proforma.create({
+    proforma_number: nextDocNumber("PI", all.map((x) => x.proforma_number), new Date(`${date}T12:00:00Z`)), proforma_date: date, valid_until: validTill, status: "draft",
+    party_id: p.id, party_name: p.name, party_gstin: p.gstin || "", party_address: [p.billing_address, p.city, p.state, p.pincode].filter(Boolean).join(", "), place_of_supply: p.state || "", tax_mode: mode,
+    items: lines.map((l) => ({ ...l, amount: lineAmount(l) })), subtotal: t.subtotal, discount: disc, taxable_value: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: t.igst, total: t.total, notes,
+  });
+}
+
+export async function setProformaStatus({ proforma, status, valid_until }) {
+  const pf = await findProforma(proforma);
+  if (["converted", "cancelled"].includes(pf.status)) fail(`${pf.proforma_number} is ${pf.status} and can't change`);
+  if (!["draft", "sent", "accepted", "cancelled"].includes(status)) fail("status must be draft, sent, accepted or cancelled");
+  return E.Proforma.update(pf.id, clean({ status, valid_until: valid_until ? dateOk(valid_until, "valid_until") : undefined }));
+}
+
+export async function convertProforma({ proforma, invoice_date, due_date, notes }) {
+  const pf = await findProforma(proforma);
+  if (pf.status === "converted") fail(`${pf.proforma_number} is already invoice ${pf.invoice_number}`);
+  if (pf.status === "cancelled") fail(`${pf.proforma_number} is cancelled`);
+  const out = await createInvoice({
+    party: pf.party_id, invoice_date, due_date, tax_mode: pf.tax_mode, place_of_supply: pf.place_of_supply || undefined, discount: n(pf.discount), discount_reason: n(pf.discount) ? "negotiation" : undefined,
+    items: (pf.items || []).map((l) => ({ product: l.product_id || undefined, description: l.description, qty: n(l.qty), rate: n(l.rate), unit: l.unit, hsn_code: l.hsn_code, gst_rate: n(l.gst_rate) })),
+    notes: notes || `Against proforma ${pf.proforma_number} of ${pf.proforma_date}.`,
+  });
+  await E.Invoice.update(out.invoice.id, { proforma_id: pf.id, proforma_number: pf.proforma_number });
+  await E.Proforma.update(pf.id, { status: "converted", invoice_id: out.invoice.id, invoice_number: out.invoice.number });
+  return { ...out, proforma: pf.proforma_number };
+}
+
+/**
+ * Credit note against an invoice. lines: [{line (0-based index) | product | description, qty}], or all_remaining true.
+ * Rates, GST and the invoice discount come from the invoice. Credit on a paid invoice becomes an advance.
+ */
+export async function createCreditNote({ invoice, lines = [], all_remaining = false, reason = "return", date, restock = true, notes = "", dry_run = false }) {
+  const inv = await findInvoice(invoice);
+  if (inv.status === "cancelled") fail("That invoice is cancelled");
+  const prior = await E.CreditNote.filter({ invoice_id: inv.id }, ALL);
+  const room = creditableLines(inv, prior);
+  const why = oneOf(CREDIT_REASONS, reason, "reason");
+  let chosen = [];
+  if (all_remaining) chosen = room.filter((l) => l.max_qty > 0).map((l) => ({ ...l, qty: l.max_qty }));
+  else {
+    for (const [k, want] of lines.entries()) {
+      let l = want.line != null ? room[n(want.line)] : null;
+      if (!l && (want.product || want.description)) {
+        const q = String(want.product || want.description).toLowerCase();
+        const hits = room.filter((x) => x.product_id === want.product || String(x.description).toLowerCase().includes(q));
+        if (hits.length !== 1) fail(`Line ${k + 1}: ${hits.length ? `"${q}" matches ${hits.length} invoice lines; pass line (0-based) instead` : `"${q}" is not on ${inv.invoice_number}`}`);
+        l = hits[0];
+      }
+      if (!l) fail(`Line ${k + 1}: give line, product or description`);
+      const qty = n(want.qty);
+      if (qty <= 0) fail(`Line ${k + 1}: qty must be above zero`);
+      if (qty > l.max_qty + 1e-9) fail(`Line ${k + 1}: only ${l.max_qty} ${l.unit} of "${l.description}" can still be credited`);
+      chosen.push({ ...l, qty });
+    }
+  }
+  if (!chosen.length) fail("Nothing to credit");
+  const t = creditNoteTotals(inv, chosen);
+  const sp = splitCredit(inv, t.total);
+  const moveStock = ["return", "damage"].includes(why) && restock;
+  const preview = { invoice: inv.invoice_number, lines: t.items.map((l) => ({ line: l.line, description: l.description, qty: l.qty, rate: l.rate, amount: l.amount })), taxable: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: t.igst, total: t.total, off_invoice: sp.onInvoice, kept_as_advance: sp.overflow, restock: moveStock };
+  if (dry_run) return { dry_run: true, ...preview };
+  const d = dateOk(date);
+  const all = await E.CreditNote.filter({}, ALL);
+  const cn = await E.CreditNote.create({
+    note_number: nextDocNumber("CN", all.map((c) => c.note_number), new Date(`${d}T12:00:00Z`)), date: d,
+    invoice_id: inv.id, invoice_number: inv.invoice_number, invoice_date: inv.invoice_date, party_id: inv.party_id || "", party_name: inv.party_name, party_gstin: inv.party_gstin || "", party_address: inv.party_address || "", place_of_supply: inv.place_of_supply || "",
+    reason: why, tax_mode: inv.tax_mode, restock: moveStock,
+    items: t.items.map((l) => ({ line: l.line, product_id: l.product_id || "", description: l.description, hsn_code: l.hsn_code || "", qty: n(l.qty), unit: l.unit, rate: n(l.rate), gst_rate: n(l.gst_rate), amount: l.amount })),
+    subtotal: t.subtotal, discount: t.discount, taxable_value: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: t.igst, total: t.total, applied_to_invoice: sp.onInvoice, to_advance: sp.overflow, status: "active", notes,
+  });
+  const credited = r2(n(inv.credited_amount) + sp.onInvoice);
+  await E.Invoice.update(inv.id, { credited_amount: credited, status: paymentStatus(inv, n(inv.paid_amount), n(inv.settled_discount), credited) });
+  if (sp.overflow >= 0.5) {
+    const adv = await E.Advance.create({ party_id: inv.party_id || "", party_name: inv.party_name, amount: sp.overflow, applied_amount: 0, date: d, source: "credit_note", credit_note_id: cn.id, reference: cn.note_number, notes: `Credit on ${inv.invoice_number}, which was already paid`, status: "active" });
+    await E.CreditNote.update(cn.id, { advance_id: adv.id });
+  }
+  const stock = [];
+  if (moveStock) {
+    for (const l of t.items.filter((x) => x.product_id)) {
+      const prod = await E.Product.get(l.product_id);
+      await E.Product.update(prod.id, { stock_qty: r2(n(prod.stock_qty) + n(l.qty)) });
+      await E.StockMovement.create({ product_id: prod.id, product_name: prod.name, type: "in", quantity: n(l.qty), unit: l.unit, reference: `${cn.note_number} (return on ${inv.invoice_number})`, party_name: inv.party_name, date: d });
+      stock.push({ product: prod.name, in: n(l.qty) });
+    }
+  }
+  return { number: cn.note_number, id: cn.id, ...preview, stock_returned: stock };
+}
+
+export async function cancelCreditNote({ credit_note }) {
+  const cn = await resolve("CreditNote", credit_note, { field: "note_number", label: "credit note" });
+  if (cn.status === "cancelled") return { already: true };
+  if (cn.advance_id) {
+    const adv = await E.Advance.get(cn.advance_id);
+    if (n(adv.applied_amount) >= 0.5) fail(`${n(adv.applied_amount)} of the advance from this credit note is already used on another invoice. Remove that payment first.`);
+    await E.Advance.update(adv.id, { status: "cancelled" });
+  }
+  const inv = await E.Invoice.get(cn.invoice_id);
+  const credited = Math.max(0, r2(n(inv.credited_amount) - n(cn.applied_to_invoice)));
+  await E.Invoice.update(inv.id, { credited_amount: credited, status: inv.status === "cancelled" ? "cancelled" : paymentStatus(inv, n(inv.paid_amount), n(inv.settled_discount), credited) });
+  await E.CreditNote.update(cn.id, { status: "cancelled" });
+  if (cn.restock) {
+    for (const l of (cn.items || []).filter((x) => x.product_id)) {
+      const prod = await E.Product.get(l.product_id);
+      await E.Product.update(prod.id, { stock_qty: r2(n(prod.stock_qty) - n(l.qty)) });
+      await E.StockMovement.create({ product_id: prod.id, product_name: prod.name, type: "out", quantity: n(l.qty), unit: l.unit, reference: `${cn.note_number} cancelled`, party_name: cn.party_name, date: todayISO() });
+    }
+  }
+  return { cancelled: cn.note_number, invoice: invSummary(await E.Invoice.get(inv.id)) };
+}
+
+export async function createChallan({ party, invoice, site, items = [], challan_date, purpose = "supply", delivery_address, vehicle_number = "", driver_name = "", driver_phone = "", notes = "" }) {
+  const inv = invoice ? await findInvoice(invoice) : null;
+  if (inv?.status === "cancelled") fail("That invoice is cancelled");
+  const p = await resolve("Party", party || inv?.party_id || fail("Give party or invoice"), { label: "party" });
+  const s = site ? await resolve("Site", site, { label: "site" }) : null;
+  const goods = items.length ? items.map((l, i) => ({ description: l.description || fail(`Item ${i + 1}: description needed`), qty: n(l.qty) > 0 ? n(l.qty) : fail(`Item ${i + 1}: qty must be above zero`), unit: l.unit || "pcs" })) : (inv?.items || []).map((l) => ({ description: l.description, qty: n(l.qty), unit: l.unit || "pcs" }));
+  if (!goods.length) fail("Give items, or an invoice to copy them from");
+  const d = dateOk(challan_date, "challan_date");
+  const all = await E.DeliveryChallan.filter({}, ALL);
+  return E.DeliveryChallan.create({
+    challan_number: nextDocNumber("DC", all.map((x) => x.challan_number), new Date(`${d}T12:00:00Z`)), challan_date: d, purpose: oneOf(CHALLAN_PURPOSE, purpose, "purpose"),
+    party_id: p.id, party_name: p.name, party_gstin: p.gstin || "", party_address: [p.billing_address, p.city, p.state, p.pincode].filter(Boolean).join(", "),
+    delivery_address: delivery_address || (s ? [s.name, s.address, s.city].filter(Boolean).join(", ") : [p.billing_address, p.city].filter(Boolean).join(", ")),
+    site_id: s?.id || "", site_name: s?.name || "", invoice_id: inv?.id || "", invoice_number: inv?.invoice_number || "",
+    vehicle_number: String(vehicle_number).toUpperCase(), driver_name, driver_phone, items: goods, status: "dispatched", notes,
+  });
+}
+
+export async function updateChallan({ challan, status, received_by = "", date }) {
+  const dc = await resolve("DeliveryChallan", challan, { field: "challan_number", label: "challan" });
+  if (dc.status === "cancelled") fail("That challan is cancelled");
+  if (!["delivered", "returned", "cancelled"].includes(status)) fail("status must be delivered, returned or cancelled");
+  if (status === "returned" && dc.status !== "delivered") fail("Only a delivered challan can be marked returned");
+  const d = dateOk(date);
+  return E.DeliveryChallan.update(dc.id, clean({ status, received_by: status === "delivered" ? received_by : undefined, delivered_on: status === "delivered" ? d : undefined, returned_on: status === "returned" ? d : undefined }));
 }

@@ -73,7 +73,7 @@ async function importRecords({ entity, rows, dry_run = true }) {
 export function buildServer() {
   const s = new McpServer({ name: "lecasa-erp", version: "1.0.0" }, {
     instructions:
-      "LeCasa ERP for a UPVC doors and windows factory. Money is in rupees, dates YYYY-MM-DD, India time. Use names or ids for people, sites, parties and products; tools reply with choices when a name is ambiguous. Prefer the specific tools (create_invoice, mark_attendance, add_expenses, hire_contractor) over import_records, because they apply tax, numbering, stock and pay rules. For backfill from paper or files: read the document, call the tool with dry_run where offered, show the user what will be saved, then save. Old invoices: pass invoice_number from the paper and affect_stock false. Payments: create_payment_link collects from clients; request_payout only prepares a payout, and the owner approves it in the app with a PIN. Never say money was sent until list_payouts shows processed.",
+      "LeCasa ERP for a UPVC doors and windows factory. Money is in rupees, dates YYYY-MM-DD, India time. Use names or ids for people, sites, parties and products; tools reply with choices when a name is ambiguous. Prefer the specific tools (create_invoice, create_proforma, create_credit_note, create_challan, record_party_payment, mark_attendance, add_expenses, hire_contractor) over import_records, because they apply tax, numbering, stock and pay rules. For backfill from paper or files: read the document, call the tool with dry_run where offered, show the user what will be saved, then save. Old invoices: pass invoice_number from the paper and affect_stock false. Payments: create_payment_link collects from clients; request_payout only prepares a payout, and the owner approves it in the app with a PIN. Never say money was sent until list_payouts shows processed.",
   });
   const tool = (name, title, description, input, annotations, fn) => s.registerTool(name, { title, description, inputSchema: input, annotations }, wrap(fn));
 
@@ -95,7 +95,7 @@ export function buildServer() {
     if (MONEY_OUT.has(entity)) throw new ops.OpError("Payees, payouts and payment links change only through their own tools or the app.");
     if (entity === "Product" && "stock_qty" in changes) throw new ops.OpError("Use adjust_stock so the stock register stays correct.");
     if (entity === "Invoice" && Object.keys(changes).some((k) => !["notes", "due_date", "place_of_supply"].includes(k))) throw new ops.OpError("Invoices only allow notes, due_date and place_of_supply to change here. Cancel and recreate to change items or amounts; payments go through record_invoice_payment.");
-    if (["CreditNote", "Advance"].includes(entity) && Object.keys(changes).some((k) => k !== "notes")) throw new ops.OpError(`${entity === "CreditNote" ? "Credit notes" : "Advances"} only allow notes to change here, because amounts feed the ledger. Cancel it in the app and make it again.`);
+    if (["CreditNote", "Advance"].includes(entity) && Object.keys(changes).some((k) => k !== "notes")) throw new ops.OpError(`${entity === "CreditNote" ? "Credit notes" : "Advances"} only allow notes to change here, because amounts feed the ledger. Use cancel_credit_note or cancel_advance, then make it again.`);
     if (entity === "Proforma" && Object.keys(changes).some((k) => !["notes", "valid_until", "status"].includes(k))) throw new ops.OpError("Change proforma items in the app, so totals and tax are worked out again.");
     if (["Payment", "StockMovement", "SiteCheckin"].includes(entity)) throw new ops.OpError(`${entity} records are a register and are not edited. ${entity === "Payment" ? "Use remove_invoice_payment and record it again." : ""}`.trim());
     if (entity === "Payroll" && ["basic", "net_pay", "allowances", "overtime_amount", "deductions", "advance"].some((k) => k in changes)) throw new ops.OpError("Use edit_payroll so net pay is worked out again.");
@@ -107,7 +107,8 @@ export function buildServer() {
     if (entity === "Invoice") throw new ops.OpError("Invoices are cancelled, not deleted. Use cancel_invoice.");
     if (entity === "Payment") throw new ops.OpError("Use remove_invoice_payment so the invoice balance is corrected.");
     if (entity === "StockMovement") throw new ops.OpError("Stock register lines are not deleted. Use adjust_stock to correct stock.");
-    if (["CreditNote", "Advance", "Proforma", "DeliveryChallan"].includes(entity)) throw new ops.OpError("These are cancelled, not deleted, so numbering and the ledger stay correct. Cancel it in the app.");
+    if (entity === "Party" && (await E.Invoice.filter({ party_id: id }, { limit: 1 })).length) throw new ops.OpError("This party has invoices. Mark it inactive with save_party (status inactive) so its ledger stays correct.");
+    if (["CreditNote", "Advance", "Proforma", "DeliveryChallan"].includes(entity)) throw new ops.OpError("These are cancelled, not deleted, so numbering and the ledger stay correct. Use cancel_credit_note, cancel_advance, set_proforma_status or update_challan.");
     if (entity === "AppUser") throw new ops.OpError("Switch the login off with save_login (active false).");
     if (MONEY_OUT.has(entity)) throw new ops.OpError("Payees are switched off with save_payee (active false); payouts and links are cancelled, not deleted.");
     const r = await E[entity].get(id);
@@ -146,6 +147,37 @@ export function buildServer() {
     discount_reason: z.enum(["negotiation", "bulk", "regular", "festival", "referral", "delay", "defect", "rounding", "other"]).optional(), discount_by: z.string().optional().describe("who agreed the discount"),
     sent_via: z.enum(["whatsapp", "email", "hand", "courier"]).optional().describe("for backfill: the invoice was already sent this way"),
   }, WRITE, ops.createInvoice);
+  /* Proformas, credit notes, delivery challans, party payments */
+  tool("create_proforma", "Make a proforma invoice", "A priced quotation with GST (PI-YYYY-NNNN). No stock or ledger effect. valid_until defaults to 15 days. Turn it into a tax invoice with convert_proforma.", {
+    party: ref("Party"), items: z.array(item).min(1), proforma_date: date.optional(), valid_until: date.optional(), discount: money.optional(), tax_mode: z.enum(["intra", "inter"]).optional(), notes: z.string().optional(),
+  }, WRITE, ops.createProforma);
+  tool("set_proforma_status", "Update a proforma", "Mark a proforma sent, accepted, back to draft, or cancelled, and optionally change valid_until. Converted or cancelled proformas can't change.", {
+    proforma: z.string().describe("proforma number or id"), status: z.enum(["draft", "sent", "accepted", "cancelled"]), valid_until: date.optional(),
+  }, WRITE, ops.setProformaStatus);
+  tool("convert_proforma", "Turn a proforma into a tax invoice", "Makes the GST invoice from the proforma's items, discount and tax type (stock goes out as for any invoice) and marks the proforma converted.", {
+    proforma: z.string().describe("proforma number or id"), invoice_date: date.optional(), due_date: date.optional(), notes: z.string().optional(),
+  }, WRITE, ops.convertProforma);
+  tool("create_credit_note", "Make a credit note", "GST credit note against an invoice (CN-YYYY-NNNN) for returns, damage, rate corrections, short supply or a discount after sale. Rates, GST and the invoice discount come from the invoice, and quantities can't exceed what is left after earlier credit notes. It lowers the invoice balance; on a paid invoice the credit becomes the party's advance. restock puts returned or damaged goods back into stock. Use dry_run first and show the user.", {
+    invoice: z.string().describe("invoice number or id"),
+    lines: z.array(z.object({ line: z.number().int().min(0).optional().describe("0-based line on the invoice"), product: z.string().optional(), description: z.string().optional().describe("part of the line description"), qty: z.number().positive() })).optional(),
+    all_remaining: z.boolean().optional().describe("credit everything not yet credited"),
+    reason: z.enum(["return", "damage", "rate", "short", "discount", "other"]).optional(), date: date.optional(), restock: z.boolean().optional(), notes: z.string().optional(), dry_run: z.boolean().optional(),
+  }, WRITE, ops.createCreditNote);
+  tool("cancel_credit_note", "Cancel a credit note", "Puts the invoice balance back and reverses any restock. Refused if the advance it created was already used. Ask the user first.", { credit_note: z.string().describe("credit note number or id") }, RISKY, ops.cancelCreditNote);
+  tool("create_challan", "Make a delivery challan", "Delivery challan (DC-YYYY-NNNN) that goes with the goods. Give an invoice to copy its items, or list items. No stock or money effect.", {
+    party: ref("Party").optional(), invoice: z.string().optional(), site: ref("Site").optional(),
+    items: z.array(z.object({ description: z.string(), qty: z.number().positive(), unit: z.string().optional() })).optional(),
+    challan_date: date.optional(), purpose: z.enum(["supply", "site", "approval", "job_work", "return", "other"]).optional(), delivery_address: z.string().optional(),
+    vehicle_number: z.string().optional(), driver_name: z.string().optional(), driver_phone: z.string().optional(), notes: z.string().optional(),
+  }, WRITE, ops.createChallan);
+  tool("update_challan", "Mark a challan delivered, returned or cancelled", "delivered with received_by (name at site); returned for goods sent on approval that came back.", {
+    challan: z.string().describe("challan number or id"), status: z.enum(["delivered", "returned", "cancelled"]), received_by: z.string().optional(), date: date.optional(),
+  }, WRITE, ops.updateChallan);
+  tool("record_party_payment", "Record a payment from a party", "One receipt split across the party's unpaid invoices, oldest first (or only the invoices named). If it is more than they owe, the extra is kept as an advance. Use dry_run to show the split.", {
+    party: ref("Party"), amount: z.number().positive(), date: date.optional(), mode: z.enum(["cash", "bank", "upi", "cheque"]).optional(), reference: z.string().optional(), notes: z.string().optional(),
+    invoices: z.array(z.string()).optional().describe("invoice numbers to pay, instead of oldest first"), keep_extra_as_advance: z.boolean().optional(), dry_run: z.boolean().optional(),
+  }, WRITE, ops.recordPartyPayment);
+  tool("cancel_advance", "Cancel an advance", "Cancel a wrongly entered advance. Only if none of it was used on invoices. Get the id from list_sales_documents. Ask the user first.", { advance: z.string().describe("advance id") }, RISKY, ops.cancelAdvance);
   tool("cancel_invoice", "Cancel an invoice", "Cancel an invoice and return its stock. Ask the user first.", { invoice: z.string().describe("invoice number or id") }, RISKY, ({ invoice }) => ops.cancelInvoice(invoice));
   tool("record_invoice_payment", "Record a payment received", "Money received against an invoice. settle_rest_as_discount true closes the invoice when the client pays less, recording the rest as a discount (with reason and who agreed).", { invoice: z.string(), amount: z.number().positive(), date: date.optional(), mode: z.enum(["cash", "bank", "upi", "cheque"]).optional(), reference: z.string().optional(), notes: z.string().optional(), settle_rest_as_discount: z.boolean().optional(), discount_reason: z.enum(["settlement", "negotiation", "regular", "delay", "defect", "rounding", "other"]).optional(), discount_by: z.string().optional() }, WRITE, ops.recordPayment);
   tool("settle_with_discount", "Close an invoice with a discount", "Write off the whole remaining balance of an invoice as a discount, when the client will not pay it.", { invoice: z.string(), reason: z.enum(["settlement", "negotiation", "regular", "delay", "defect", "rounding", "other"]).optional(), given_by: z.string().optional(), note: z.string().optional(), date: date.optional() }, WRITE, ops.settleWithDiscount);
