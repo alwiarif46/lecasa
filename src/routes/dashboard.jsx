@@ -6,6 +6,8 @@ import RevenueChart from "@/components/dashboard/RevenueChart";
 import StatusPill from "@/components/common/StatusPill";
 import useCollection from "@/hooks/useCollection";
 import { OPEN_ORDER, sendState } from "@/lib/orders";
+import { invoiceBalance } from "@/lib/invoice";
+import { activeDiscounts } from "@/lib/discounts";
 import { useCommissionData, commissionTotals } from "@/components/commissions/Commissions";
 import { Button } from "@/components/ui/button";
 import { formatDate, inr, num, todayISO } from "@/lib/format";
@@ -36,13 +38,16 @@ function DashboardPage() {
   const toInvoice = orders.filter((o) => o.status === "delivered");
   const openOrders = orders.filter(OPEN_ORDER);
   const commDue = commissionTotals(useCommissionData().rows).due;
+  const { items: discountRows } = useCollection("Discount", { limit: 5000 });
+  const invOfAll = Object.fromEntries(allInvoices.map((i) => [i.id, i]));
+  const discMonth = activeDiscounts(discountRows, invOfAll).filter((d) => String(d.date).startsWith(todayISO().slice(0, 7))).reduce((t, d) => t + (Number(d.amount) || 0), 0);
 
   const thisMonth = todayISO().slice(0, 7);
   const months = lastMonths(6);
   const monthInvoices = invoices.filter((i) => (i.invoice_date || "").startsWith(thisMonth));
   const billed = monthInvoices.reduce((sum, i) => sum + (Number(i.total) || 0), 0);
-  const outstanding = invoices.reduce((sum, i) => sum + Math.max(0, (Number(i.total) || 0) - (Number(i.paid_amount) || 0)), 0);
-  const unpaidCount = invoices.filter((i) => (Number(i.total) || 0) - (Number(i.paid_amount) || 0) > 0.5).length;
+  const outstanding = invoices.reduce((sum, i) => sum + invoiceBalance(i), 0);
+  const unpaidCount = invoices.filter((i) => invoiceBalance(i) > 0.5).length;
   const stockValue = products.reduce((sum, p) => sum + (Number(p.stock_qty) || 0) * (Number(p.purchase_price) || 0), 0);
   const lowStockAll = products.filter((p) => Number(p.min_stock) > 0 && Number(p.stock_qty) <= Number(p.min_stock));
   const activeStaff = staff.filter((s) => s.status !== "inactive");
@@ -78,11 +83,12 @@ function DashboardPage() {
         />
       </div>
 
-      {unsent.length || toInvoice.length || openOrders.length || commDue > 0.5 ? (
+      {unsent.length || toInvoice.length || openOrders.length || commDue > 0.5 || discMonth > 0 ? (
         <div className="mt-4 flex flex-wrap gap-2 text-[13px]">
           {unsent.length ? <Link to="/invoices" search={{ sent: "no" }} className="rounded-full bg-clay/10 px-3 py-2 font-semibold text-clay ring-1 ring-inset ring-clay/25 hover:bg-clay/15">{unsent.length} invoice{unsent.length === 1 ? "" : "s"} not sent to the client</Link> : null}
           {toInvoice.length ? <Link to="/orders" className="rounded-full bg-amber-50 px-3 py-2 font-semibold text-amber-800 ring-1 ring-inset ring-amber-200 hover:bg-amber-100 dark:bg-amber-950 dark:text-amber-300 dark:ring-amber-800">{toInvoice.length} delivered order{toInvoice.length === 1 ? "" : "s"} not invoiced</Link> : null}
           {commDue > 0.5 ? <Link to="/orders" className="rounded-full bg-card px-3 py-2 ring-1 ring-inset ring-border hover:bg-muted">{inr(commDue)} commission due</Link> : null}
+          {discMonth > 0 ? <Link to="/discounts" className="rounded-full bg-card px-3 py-2 ring-1 ring-inset ring-border hover:bg-muted">{inr(discMonth)} discount given this month{billed ? ` (${Math.round((discMonth / billed) * 1000) / 10}% of billing)` : ""}</Link> : null}
           {openOrders.length ? <Link to="/orders" className="rounded-full bg-card px-3 py-2 ring-1 ring-inset ring-border hover:bg-muted">{openOrders.length} open order{openOrders.length === 1 ? "" : "s"}</Link> : null}
         </div>
       ) : null}

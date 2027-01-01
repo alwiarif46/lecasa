@@ -147,6 +147,25 @@ console.log("     after rate change to 4%:", cl.commissions[0].full, "full,", cl
 await t("cancel_invoice", { invoice: ci.invoice.number });
 cl = await t("list_commissions", { referrer: "Rafiq" });
 console.log("     after invoice cancelled:", cl.commissions[0].state, "due", cl.commissions[0].due);
+// Discounts
+const d1 = await t("create_invoice", { party: "Greenfield", items: [{ description: "Window", qty: 10, rate: 10000, gst_rate: 18 }], discount_pct: 5, discount_reason: "bulk", discount_by: "Bilal" });
+console.log("     5% discount:", d1.invoice.discount, "| total", d1.invoice.total);
+const dOrd = await t("save_order", { party: "Greenfield", ordered_by_name: "Asif Lone", description: "Doors", agreed_discount_type: "amount", agreed_discount_value: 2000, agreed_discount_reason: "regular" });
+const d2 = await t("create_invoice", { order: dOrd.order_number, items: [{ description: "Door", qty: 2, rate: 20000, gst_rate: 18 }] });
+console.log("     agreed discount from order:", d2.invoice.discount);
+const d3 = await t("record_invoice_payment", { invoice: d1.invoice.number, amount: d1.invoice.total - 700, settle_rest_as_discount: true, discount_reason: "rounding" });
+console.log("     settled:", d3.status, "| balance", d3.balance, "| discount_given", d3.discount_given);
+await t("record_invoice_payment", { invoice: d2.invoice.number, amount: 20000 });
+const d4 = await t("settle_with_discount", { invoice: d2.invoice.number, reason: "delay", given_by: "Owner" });
+console.log("     written off:", d4.discount_given, d4.status);
+const dl = await t("list_discounts", { group: "reason" });
+console.log("     discounts:", dl.total, "| by reason", JSON.stringify(dl.by));
+const und = dl.discounts.find((x) => x.kind === "settlement" && x.invoice === d2.invoice.number);
+const reopened = await t("undo_settlement_discount", { discount_id: und.id });
+console.log("     after undo:", reopened.status, "balance", reopened.balance);
+await t("undo_settlement_discount", { discount_id: dl.discounts.find((x) => x.kind === "invoice").id }, true);
+const sr = await t("sales_report", { group: "month" });
+console.log("     sales report discount:", sr.totals.discount, "settled:", sr.totals.settled_discount);
 await t("cancel_invoice", { invoice: inv.invoice.number });
 await t("lecasa_overview");
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");

@@ -17,7 +17,8 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { formatDate, inr, todayISO } from "@/lib/format";
-import { computeTotals, lineAmount, nextInvoiceNumber } from "@/lib/invoice";
+import { computeTotals, invoiceBalance, lineAmount, nextInvoiceNumber } from "@/lib/invoice";
+import { DISCOUNT_REASONS, discountAmount, pctOf, reasonLabel } from "@/lib/discounts";
 import { SEND_VIA, sendState, sendViaLabel, waText } from "@/lib/orders";
 import { commissionFor, commissionFromOrder, termsText } from "@/lib/commission";
 import { cn } from "@/lib/utils";
@@ -58,7 +59,7 @@ function InvoicesPage() {
   const live = items.filter((i) => i.status !== "cancelled");
   const billed = live.reduce((s, i) => s + (Number(i.total) || 0), 0);
   const collected = live.reduce((s, i) => s + (Number(i.paid_amount) || 0), 0);
-  const outstanding = Math.max(0, billed - collected);
+  const outstanding = live.reduce((s, i) => s + invoiceBalance(i), 0);
 
   return (
     <>
@@ -107,7 +108,7 @@ function InvoicesPage() {
             </thead>
             <tbody className="divide-y divide-border">
               {filtered.map((inv) => {
-                const balance = inv.status === "cancelled" ? 0 : Math.max(0, (Number(inv.total) || 0) - (Number(inv.paid_amount) || 0));
+                const balance = invoiceBalance(inv);
                 return (
                   <tr key={inv.id} className={`hover:bg-muted/40 ${inv.status === "cancelled" ? "opacity-60" : ""}`}>
                     <td className="px-5 py-3">
@@ -150,7 +151,11 @@ function NewInvoicePage() {
   const [dueDate, setDueDate] = useState(todayISO());
   const [placeOfSupply, setPlaceOfSupply] = useState("");
   const [taxMode, setTaxMode] = useState("intra");
-  const [discount, setDiscount] = useState("");
+  const [discountType, setDiscountType] = useState("amount");
+  const [discountValue, setDiscountValue] = useState("");
+  const [discountReason, setDiscountReason] = useState("");
+  const [discountBy, setDiscountBy] = useState("");
+  const { items: staffList } = useCollection("Staff", { limit: 2000, sort: "name" });
   const [notes, setNotes] = useState("");
   const orderId = useRouterState({ select: (s) => s.location.search?.order });
   const [order, setOrder] = useState(null);
@@ -161,6 +166,11 @@ function NewInvoicePage() {
         setOrder(o);
         setPartyId(o.party_id || "");
         setNotes((n) => n || `Against order ${o.order_number}${o.ordered_by_name ? `, given by ${o.ordered_by_name}` : ""}.`);
+        if (o.agreed_discount_value) {
+          setDiscountType(o.agreed_discount_type || "amount");
+          setDiscountValue(String(o.agreed_discount_value));
+          setDiscountReason(o.agreed_discount_reason || "negotiation");
+        }
         setItems((rows) => (rows.length === 1 && !rows[0].description ? [{ ...rows[0], description: o.description.slice(0, 120), qty: 1, unit: "pcs", rate: o.estimated_value || "" }] : rows));
       })
       .catch(() => toast.error("That order was not found"));
@@ -169,6 +179,8 @@ function NewInvoicePage() {
   const [saving, setSaving] = useState(false);
 
   const party = parties.find((p) => p.id === partyId);
+  const subtotalNow = useMemo(() => computeTotals(items, 0, taxMode).subtotal, [items, taxMode]);
+  const discount = discountAmount(discountType, discountValue, subtotalNow);
   const totals = useMemo(() => computeTotals(items, discount, taxMode), [items, discount, taxMode]);
   const updateItem = (index, patch) => setItems((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
 
@@ -192,6 +204,10 @@ function NewInvoicePage() {
       toast.error("Add at least one line item with a description, quantity and rate");
       return;
     }
+    if (discount > 0 && !discountReason) {
+      toast.error("Pick a reason for the discount");
+      return;
+    }
     setSaving(true);
     let created;
     try {
@@ -208,7 +224,10 @@ function NewInvoicePage() {
         tax_mode: taxMode,
         items: rows.map((r) => ({ ...r, qty: Number(r.qty), rate: Number(r.rate), amount: lineAmount(r) })),
         subtotal: totals.subtotal,
-        discount: Number(discount) || 0,
+        discount: discount || 0,
+        ...(discount > 0
+          ? { discount_type: discountType, discount_value: Number(discountValue) || 0, discount_pct: pctOf(discount, totals.subtotal), discount_reason: discountReason, discount_by: staffList.find((x) => x.id === discountBy)?.name || "Owner" }
+          : {}),
         taxable_value: totals.taxable,
         cgst: totals.cgst,
         sgst: totals.sgst,
@@ -219,6 +238,12 @@ function NewInvoicePage() {
         notes,
         ...(order ? { order_id: order.id, order_number: order.order_number, ordered_by: order.ordered_by_name || "", ordered_by_phone: order.ordered_by_phone || "", received_via: order.received_via || "" } : {}),
       });
+      if (discount > 0) {
+        await base44.entities.Discount.create({
+          kind: "invoice", invoice_id: created.id, invoice_number: created.invoice_number, party_id: created.party_id || "", party_name: created.party_name, date: created.invoice_date,
+          amount: discount, base: totals.subtotal, percent: pctOf(discount, totals.subtotal), reason: discountReason, given_by: created.discount_by, status: "active",
+        }).catch(() => {});
+      }
       if (order) {
         await base44.entities.Order.update(order.id, { status: "invoiced", invoice_id: created.id, invoice_number: created.invoice_number }).catch(() => {});
         const c = commissionFromOrder(order, created);
@@ -319,10 +344,24 @@ function NewInvoicePage() {
           <div className="panel p-5 lg:col-span-2">
             <div className="space-y-2.5 text-[14px]">
               <Row label="Subtotal" value={inr(totals.subtotal, 2)} />
-              <div className="flex items-center justify-between gap-4">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">Discount</span>
-                <Input id="inv-discount" type="number" min="0" value={discount} onChange={(e) => setDiscount(e.target.value)} className="h-9 w-32 text-right" />
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-flex overflow-hidden rounded-md border border-input text-[12px]">
+                    {[["amount", "₹"], ["pct", "%"]].map(([v, l]) => (
+                      <button key={v} type="button" aria-pressed={discountType === v} onClick={() => setDiscountType(v)} className={`h-9 w-9 ${discountType === v ? "bg-ink text-paper" : "bg-card hover:bg-muted"}`}>{l}</button>
+                    ))}
+                  </span>
+                  <Input id="inv-discount" type="number" min="0" step="any" value={discountValue} onChange={(e) => setDiscountValue(e.target.value)} className="h-9 w-28 text-right" />
+                </span>
               </div>
+              {discount > 0 ? (
+                <div className="space-y-2 rounded-md bg-muted/60 p-2.5">
+                  <p className="text-[12px] text-muted-foreground">−{inr(discount, 2)} · {pctOf(discount, totals.subtotal)}% of subtotal</p>
+                  <Picker id="inv-disc-reason" value={discountReason} onChange={setDiscountReason} placeholder="Why this discount?" options={DISCOUNT_REASONS.filter((r) => r.value !== "settlement")} className="w-full text-[13px]" />
+                  <Picker id="inv-disc-by" value={discountBy} onChange={setDiscountBy} placeholder="Given by: Owner" options={staffList.filter((x) => x.status !== "inactive").map((x) => ({ value: x.id, label: x.name }))} className="w-full text-[13px]" />
+                </div>
+              ) : null}
               <Row label="Taxable value" value={inr(totals.taxable, 2)} />
               {taxMode === "intra" ? (
                 <>
@@ -408,7 +447,7 @@ function InvoiceDetailPage() {
   }
 
   const cancelled = invoice.status === "cancelled";
-  const balance = cancelled ? 0 : Math.max(0, (Number(invoice.total) || 0) - (Number(invoice.paid_amount) || 0));
+  const balance = invoiceBalance(invoice);
 
   const cancelInvoice = async () => {
     setBusy(true);
@@ -513,7 +552,8 @@ function InvoiceDetailPage() {
         <div className="mt-6 flex justify-end">
           <div className="w-full max-w-[300px] space-y-2 text-[13px]">
             <Row label="Subtotal" value={inr(invoice.subtotal, 2)} />
-            {Number(invoice.discount) > 0 ? <Row label="Discount" value={`−${inr(invoice.discount, 2)}`} /> : null}
+            {Number(invoice.discount) > 0 ? <Row label={`Discount${invoice.discount_pct ? ` (${invoice.discount_pct}%)` : ""}`} value={`−${inr(invoice.discount, 2)}`} /> : null}
+            {Number(invoice.discount) > 0 && invoice.discount_reason ? <p className="text-right text-[11px] text-muted-foreground print:hidden">{reasonLabel(invoice.discount_reason)} · given by {invoice.discount_by || "Owner"}</p> : null}
             <Row label="Taxable value" value={inr(invoice.taxable_value ?? invoice.subtotal, 2)} />
             {Number(invoice.cgst) > 0 ? (
               <>
@@ -527,6 +567,7 @@ function InvoiceDetailPage() {
               <span className="num font-display text-2xl">{inr(invoice.total)}</span>
             </div>
             <Row label="Paid" value={inr(invoice.paid_amount)} />
+            {Number(invoice.settled_discount) > 0 ? <Row label="Settled as discount" value={`−${inr(invoice.settled_discount, 2)}`} /> : null}
             <div className="flex justify-between font-semibold">
               <span>Balance</span>
               <span className={`num ${balance ? "text-clay" : ""}`}>{inr(balance)}</span>

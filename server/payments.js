@@ -4,6 +4,7 @@ import { entities as E } from "./store.js";
 import * as G from "./gateways.js";
 import { recordPayment, resolve, OpError } from "./ops.js";
 import { hashPin } from "../src/lib/auth.js";
+import { invoiceBalance } from "../src/lib/invoice.js";
 import { todayISO } from "../src/lib/format.js";
 
 const n = (v) => Number(v) || 0;
@@ -67,7 +68,7 @@ const pickProvider = (wanted, kind) => {
 export async function createPaymentLink({ invoice, provider, notify = false }) {
   const inv = await resolve("Invoice", invoice, { field: "invoice_number", label: "invoice" });
   if (inv.status === "cancelled") fail("That invoice is cancelled");
-  const balance = Math.round((n(inv.total) - n(inv.paid_amount)) * 100) / 100;
+  const balance = invoiceBalance(inv);
   if (balance < 1) fail("Nothing is due on this invoice");
   const prov = pickProvider(provider, "links");
   const open = (await E.PaymentLink.filter({ invoice_id: inv.id, provider: prov }, ALL)).find((l) => ["created", "partially_paid"].includes(l.status) && Math.abs(n(l.amount) - balance) < 0.5);
@@ -93,7 +94,7 @@ export async function syncLink(link) {
   const notes = [];
   if (fresh >= 0.5) {
     const inv = await E.Invoice.get(link.invoice_id);
-    const balance = n(inv.total) - n(inv.paid_amount);
+    const balance = invoiceBalance(inv);
     const take = Math.min(fresh, Math.max(0, balance));
     if (take >= 0.5 && inv.status !== "cancelled") {
       await recordPayment({ invoice: inv.id, amount: Math.round(take * 100) / 100, date: todayISO(), mode: link.provider === "razorpay" ? "Razorpay" : "PayU", reference: link.provider_id, notes: "Paid by payment link" });

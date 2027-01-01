@@ -121,7 +121,8 @@ export function seedData() {
   const withChk = { ...withCons, ...seedCheckins(withCons) };
   const withUsers = { ...withChk, ...seedUsers(withChk) };
   const withOrders = { ...withUsers, ...seedOrders(withUsers) };
-  return { ...withOrders, ...seedCommissions(withOrders) };
+  const withComm = { ...withOrders, ...seedCommissions(withOrders) };
+  return { ...withComm, ...seedDiscounts(withComm) };
 }
 
 // Sample sites, built from whatever parties and staff exist.
@@ -320,4 +321,16 @@ export function seedCommissions(data) {
     });
   }
   return { Order: orders, Commission: rows, CommissionPayment: [] };
+}
+
+// Discount records for sample invoices that already carry a discount.
+export function seedDiscounts(data) {
+  const now = new Date().toISOString();
+  const rows = (data.Invoice || [])
+    .filter((i) => Number(i.discount) > 0)
+    .map((i, k) => ({
+      id: `dis-seed${k + 1}`, created_date: now, updated_date: now, created_by_id: "local-owner", kind: "invoice", invoice_id: i.id, invoice_number: i.invoice_number, party_id: i.party_id || "", party_name: i.party_name,
+      date: i.invoice_date, amount: Number(i.discount), base: Number(i.subtotal) || 0, percent: Number(i.subtotal) ? Math.round((Number(i.discount) / Number(i.subtotal)) * 1000) / 10 : 0, reason: "negotiation", given_by: "Owner", status: "active",
+    }));
+  return { Discount: rows };
 }

@@ -31,3 +31,15 @@ export function nextInvoiceNumber(numbers, date = new Date()) {
   );
   return `${prefix}${String(highest + 1).padStart(4, "0")}`;
 }
+
+/** What the client still owes: total less money received less any discount given at settlement. */
+export function invoiceBalance(inv) {
+  if (!inv || inv.status === "cancelled") return 0;
+  return Math.max(0, round2((Number(inv.total) || 0) - (Number(inv.paid_amount) || 0) - (Number(inv.settled_discount) || 0)));
+}
+
+export function paymentStatus(inv, paid, settled = Number(inv.settled_discount) || 0) {
+  const total = Number(inv.total) || 0;
+  if (paid + settled >= total - 0.5) return "paid";
+  return paid > 0 ? "partial" : "unpaid";
+}

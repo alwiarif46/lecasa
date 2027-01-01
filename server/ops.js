@@ -1,6 +1,7 @@
 // Business operations with the same rules as the app. Used by the MCP server (owner rights).
 import { entities as E, entityCounts } from "./store.js";
-import { computeTotals, lineAmount, nextInvoiceNumber } from "../src/lib/invoice.js";
+import { computeTotals, invoiceBalance, lineAmount, nextInvoiceNumber, paymentStatus } from "../src/lib/invoice.js";
+import { DISCOUNT_REASONS, activeDiscounts, discountAmount, groupSum, pctOf, reasonLabel } from "../src/lib/discounts.js";
 import { attendanceSummary, buildMonthlyLedger, monthlyEarning } from "../src/lib/payroll.js";
 import { STAGES, PRIORITIES, PENDING_TYPES, SITE_ROLES, daysBetween, isOpenIssue, isOverdue, siteHealth } from "../src/lib/sites.js";
 import { PAY_BASIS, jobProgress, ledger, logAmount, rateText } from "../src/lib/contractors.js";
@@ -70,8 +71,8 @@ export async function overview() {
     today,
     sales_this_month: live.filter((i) => String(i.invoice_date).startsWith(month)).reduce((s, i) => s + n(i.total), 0),
     invoices_this_month: live.filter((i) => String(i.invoice_date).startsWith(month)).length,
-    receivable: due.reduce((s, i) => s + n(i.total) - n(i.paid_amount), 0),
-    overdue_invoices: due.filter((i) => i.due_date && i.due_date < today).map((i) => ({ number: i.invoice_number, party: i.party_name, balance: n(i.total) - n(i.paid_amount), due_date: i.due_date })),
+    receivable: due.reduce((s, i) => s + invoiceBalance(i), 0),
+    overdue_invoices: due.filter((i) => i.due_date && i.due_date < today).map((i) => ({ number: i.invoice_number, party: i.party_name, balance: invoiceBalance(i), due_date: i.due_date })),
     stock_value: Math.round(products.reduce((t, p) => t + n(p.stock_qty) * n(p.purchase_price), 0)),
     low_stock: products.filter((p) => p.status !== "inactive" && n(p.stock_qty) <= n(p.min_stock)).map((p) => ({ name: p.name, stock: n(p.stock_qty), min: n(p.min_stock), unit: p.unit })),
     staff_active: staff.filter((s) => s.status !== "inactive").length,
@@ -107,7 +108,8 @@ export async function partyStatement(ref) {
   const payments = await E.Payment.filter({ party_name: party.name }, { ...ALL, sort: "date" });
   const billed = invoices.reduce((s, i) => s + n(i.total), 0);
   const paid = invoices.reduce((s, i) => s + n(i.paid_amount), 0);
-  return { party, billed, paid, opening_balance: n(party.opening_balance), balance: n(party.opening_balance) + billed - paid, invoices: invoices.map(invSummary), payments };
+  const discounted = invoices.reduce((s, i) => s + n(i.settled_discount), 0);
+  return { party, billed, paid, settled_discount: discounted, opening_balance: n(party.opening_balance), balance: n(party.opening_balance) + billed - paid - discounted, invoices: invoices.map(invSummary), payments };
 }
 
 /* ---------- Products and stock ---------- */
@@ -141,10 +143,11 @@ export async function adjustStock({ product, type, quantity, reference = "", par
 
 /* ---------- Invoices ---------- */
 
-const invSummary = (i) => ({ id: i.id, number: i.invoice_number, date: i.invoice_date, due_date: i.due_date, party: i.party_name, ordered_by: i.ordered_by || undefined, order: i.order_number || undefined, total: n(i.total), paid: n(i.paid_amount), balance: i.status === "cancelled" ? 0 : n(i.total) - n(i.paid_amount), status: i.status, sent: sendState(i).label });
+const invSummary = (i) => ({ id: i.id, number: i.invoice_number, date: i.invoice_date, due_date: i.due_date, party: i.party_name, ordered_by: i.ordered_by || undefined, order: i.order_number || undefined, total: n(i.total), paid: n(i.paid_amount), balance: invoiceBalance(i), ...(n(i.discount) ? { discount: n(i.discount) } : {}), ...(n(i.settled_discount) ? { settled_discount: n(i.settled_discount) } : {}), status: i.status, sent: sendState(i).label });
 
 export async function createInvoice(input) {
-  const { invoice_date, due_date, items = [], discount = 0, tax_mode, place_of_supply, notes = "", invoice_number, affect_stock = true, paid_amount = 0, payment_mode = "bank", payment_reference = "" } = input;
+  let { discount = 0 } = input;
+  const { invoice_date, due_date, items = [], tax_mode, place_of_supply, notes = "", invoice_number, affect_stock = true, paid_amount = 0, payment_mode = "bank", payment_reference = "" } = input;
   let { party } = input;
   const date = dateOk(invoice_date, "invoice_date");
   const order = input.order ? await resolve("Order", input.order, { field: "order_number", label: "order" }) : null;
@@ -174,6 +177,18 @@ export async function createInvoice(input) {
       gst_rate: it.gst_rate != null ? n(it.gst_rate) : n(prod?.gst_rate ?? 18),
     });
   }
+  const gross = computeTotals(lines, 0, "intra").subtotal;
+  let discType = "amount";
+  let discValue = n(discount);
+  if (input.discount_pct != null) {
+    discType = "pct";
+    discValue = n(input.discount_pct);
+  } else if (!n(discount) && order && n(order.agreed_discount_value)) {
+    discType = order.agreed_discount_type || "amount";
+    discValue = n(order.agreed_discount_value);
+  }
+  discount = discountAmount(discType, discValue, gross);
+  const discReason = discount > 0 ? oneOf(DISCOUNT_REASONS, input.discount_reason || order?.agreed_discount_reason || "negotiation", "discount_reason") : "";
   const mode = tax_mode || (p?.state && place_of_supply && p.state !== place_of_supply ? "inter" : "intra");
   if (!["intra", "inter"].includes(mode)) fail("tax_mode must be intra (CGST+SGST) or inter (IGST)");
   const t = computeTotals(lines, discount, mode);
@@ -186,7 +201,8 @@ export async function createInvoice(input) {
     party_address: [p?.billing_address, p?.city, p?.state, p?.pincode].filter(Boolean).join(", "),
     invoice_date: date, due_date: due_date ? dateOk(due_date, "due_date") : date, place_of_supply: place_of_supply || p?.state || "", tax_mode: mode,
     items: lines.map((l) => ({ ...l, amount: lineAmount(l) })),
-    subtotal: t.subtotal, discount: n(discount), taxable_value: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: t.igst, total: t.total,
+    subtotal: t.subtotal, discount: n(discount),
+    ...(discount > 0 ? { discount_type: discType, discount_value: discValue, discount_pct: pctOf(discount, t.subtotal), discount_reason: discReason, discount_by: input.discount_by || "Owner" } : {}), taxable_value: t.taxable, cgst: t.cgst, sgst: t.sgst, igst: t.igst, total: t.total,
     paid_amount: paid, status: paid >= t.total - 0.5 ? "paid" : paid > 0 ? "partial" : "unpaid", notes,
     ...(order ? { order_id: order.id, order_number: order.order_number, ordered_by: order.ordered_by_name || "", ordered_by_phone: order.ordered_by_phone || "", received_via: order.received_via || "" } : {}),
     ...(input.sent_via ? { sent_at: `${date}T12:00:00.000Z`, sent_via: input.sent_via, last_sent_at: `${date}T12:00:00.000Z`, sends: [{ at: `${date}T12:00:00.000Z`, via: input.sent_via, to: "" }] } : {}),
@@ -196,6 +212,7 @@ export async function createInvoice(input) {
     const c = commissionFromOrder(order, inv);
     if (c) await E.Commission.create(c);
   }
+  if (discount > 0) await E.Discount.create({ kind: "invoice", invoice_id: inv.id, invoice_number: number, party_id: inv.party_id, party_name: inv.party_name, date, amount: discount, base: t.subtotal, percent: pctOf(discount, t.subtotal), reason: discReason, given_by: input.discount_by || "Owner", status: "active" });
   if (paid > 0) await E.Payment.create({ invoice_id: inv.id, invoice_number: number, party_name: inv.party_name, amount: paid, date, mode: payment_mode, reference: payment_reference });
   const stock = [];
   if (affect_stock) {
@@ -242,17 +259,62 @@ export async function cancelInvoice(ref) {
   return { invoice: invSummary({ ...inv, status: "cancelled" }), stock_returned: returned, notes };
 }
 
-export async function recordPayment({ invoice, amount, date, mode = "bank", reference = "", notes = "" }) {
+export async function recordPayment({ invoice, amount, date, mode = "bank", reference = "", notes = "", settle_rest_as_discount = false, discount_reason = "settlement", discount_by = "Owner" }) {
   const inv = await findInvoice(invoice);
   if (inv.status === "cancelled") fail("That invoice is cancelled");
   const v = n(amount);
   if (v <= 0) fail("Amount must be above zero");
-  const balance = n(inv.total) - n(inv.paid_amount);
+  const balance = invoiceBalance(inv);
   if (v > balance + 0.5) fail(`Amount ${v} is more than the balance ${balance} on ${inv.invoice_number}`);
-  await E.Payment.create({ invoice_id: inv.id, invoice_number: inv.invoice_number, party_name: inv.party_name, amount: v, date: dateOk(date), mode, reference, notes });
+  const d = dateOk(date);
+  await E.Payment.create({ invoice_id: inv.id, invoice_number: inv.invoice_number, party_name: inv.party_name, amount: v, date: d, mode, reference, notes });
   const paid = n(inv.paid_amount) + v;
-  const upd = await E.Invoice.update(inv.id, { paid_amount: paid, status: paid >= n(inv.total) - 0.5 ? "paid" : "partial" });
-  return invSummary(upd);
+  const rest = r2(Math.max(0, balance - v));
+  let settled = n(inv.settled_discount);
+  if (settle_rest_as_discount && rest >= 0.5) {
+    settled = r2(settled + rest);
+    await E.Discount.create({ kind: "settlement", invoice_id: inv.id, invoice_number: inv.invoice_number, party_id: inv.party_id || "", party_name: inv.party_name, date: d, amount: rest, base: n(inv.total), percent: pctOf(rest, inv.total), reason: oneOf(DISCOUNT_REASONS, discount_reason, "discount_reason"), given_by: discount_by, status: "active", note: notes });
+  }
+  const upd = await E.Invoice.update(inv.id, { paid_amount: paid, settled_discount: settled, status: paymentStatus(inv, paid, settled) });
+  return { ...invSummary(upd), ...(settle_rest_as_discount && rest >= 0.5 ? { discount_given: rest } : {}) };
+}
+
+export async function settleWithDiscount({ invoice, reason = "settlement", given_by = "Owner", note = "", date }) {
+  const inv = await findInvoice(invoice);
+  if (inv.status === "cancelled") fail("That invoice is cancelled");
+  const rest = invoiceBalance(inv);
+  if (rest < 0.5) fail("Nothing is left to settle on this invoice");
+  await E.Discount.create({ kind: "settlement", invoice_id: inv.id, invoice_number: inv.invoice_number, party_id: inv.party_id || "", party_name: inv.party_name, date: dateOk(date), amount: rest, base: n(inv.total), percent: pctOf(rest, inv.total), reason: oneOf(DISCOUNT_REASONS, reason, "reason"), given_by, status: "active", note });
+  const settled = r2(n(inv.settled_discount) + rest);
+  return { ...invSummary(await E.Invoice.update(inv.id, { settled_discount: settled, status: paymentStatus(inv, n(inv.paid_amount), settled) })), discount_given: rest };
+}
+
+export async function undoSettlementDiscount({ discount_id }) {
+  const d = await E.Discount.get(discount_id);
+  if (d.kind !== "settlement") fail("Only settlement discounts can be undone. Invoice discounts change by cancelling and re-making the invoice.");
+  if (d.status === "cancelled") fail("Already undone");
+  const inv = await E.Invoice.get(d.invoice_id);
+  const settled = Math.max(0, r2(n(inv.settled_discount) - n(d.amount)));
+  await E.Discount.update(d.id, { status: "cancelled" });
+  return invSummary(await E.Invoice.update(inv.id, { settled_discount: settled, status: paymentStatus(inv, n(inv.paid_amount), settled) }));
+}
+
+export async function listDiscounts({ from, to, group, party, kind } = {}) {
+  const q = {};
+  if (from || to) q.date = clean({ $gte: from, $lte: to });
+  if (kind) q.kind = kind;
+  if (party) q.party_id = (await resolve("Party", party, { label: "party" })).id;
+  const [rows, inv] = await Promise.all([E.Discount.filter(q, { ...ALL, sort: "-date" }), E.Invoice.filter({}, ALL)]);
+  const invOf = Object.fromEntries(inv.map((i) => [i.id, i]));
+  const live = activeDiscounts(rows, invOf);
+  const total = r2(live.reduce((s, d) => s + n(d.amount), 0));
+  const billedBefore = inv.filter((i) => i.status !== "cancelled" && (!from || i.invoice_date >= from) && (!to || i.invoice_date <= to)).reduce((s, i) => s + n(i.subtotal), 0);
+  const by = group ? Object.fromEntries(groupSum(live, group === "reason" ? (d) => reasonLabel(d.reason) : group === "given_by" ? (d) => d.given_by || "Owner" : group === "party" ? (d) => d.party_name : (d) => String(d.date).slice(0, 7))) : undefined;
+  return {
+    total, share_of_billing_pct: billedBefore ? Math.round((total / billedBefore) * 1000) / 10 : 0, on_invoices: r2(live.filter((d) => d.kind === "invoice").reduce((s, d) => s + n(d.amount), 0)), at_settlement: r2(live.filter((d) => d.kind === "settlement").reduce((s, d) => s + n(d.amount), 0)),
+    ...(by ? { by } : {}),
+    discounts: live.slice(0, 200).map((d) => ({ id: d.id, date: d.date, client: d.party_name, invoice: d.invoice_number, kind: d.kind, amount: n(d.amount), percent: d.percent, reason: reasonLabel(d.reason), given_by: d.given_by || "Owner", note: d.note || undefined })),
+  };
 }
 
 export async function listInvoices({ status, party, from, to, limit = 50, sent } = {}) {
@@ -775,7 +837,8 @@ export async function listParties({ include_inactive = false } = {}) {
       const mine = inv.filter((i) => i.party_id === p.id && i.status !== "cancelled");
       const billed = mine.reduce((s, i) => s + n(i.total), 0);
       const paid = mine.reduce((s, i) => s + n(i.paid_amount), 0);
-      return { id: p.id, name: p.name, city: p.city, phone: p.phone, gstin: p.gstin, invoices: mine.length, billed, balance: n(p.opening_balance) + billed - paid, credit_limit: n(p.credit_limit) || null, over_limit: n(p.credit_limit) > 0 && n(p.opening_balance) + billed - paid > n(p.credit_limit) };
+      const settled = mine.reduce((s, i) => s + n(i.settled_discount), 0);
+      return { id: p.id, name: p.name, city: p.city, phone: p.phone, gstin: p.gstin, invoices: mine.length, billed, balance: n(p.opening_balance) + billed - paid - settled, credit_limit: n(p.credit_limit) || null, over_limit: n(p.credit_limit) > 0 && n(p.opening_balance) + billed - paid - settled > n(p.credit_limit) };
     });
 }
 
@@ -848,8 +911,11 @@ export async function salesReport({ from, to, group = "month" } = {}) {
   const key = (i) => (group === "party" ? i.party_name : group === "day" ? i.invoice_date : String(i.invoice_date).slice(0, 7));
   const groups = {};
   for (const i of rows) {
-    const g = (groups[key(i)] ||= { invoices: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, total: 0, received: 0 });
+    const g = (groups[key(i)] ||= { invoices: 0, before_discount: 0, discount: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, total: 0, received: 0, settled_discount: 0 });
     g.invoices += 1;
+    g.before_discount = r2(g.before_discount + n(i.subtotal));
+    g.discount = r2(g.discount + n(i.discount));
+    g.settled_discount = r2(g.settled_discount + n(i.settled_discount));
     g.taxable = r2(g.taxable + n(i.taxable_value));
     g.cgst = r2(g.cgst + n(i.cgst));
     g.sgst = r2(g.sgst + n(i.sgst));
@@ -860,7 +926,7 @@ export async function salesReport({ from, to, group = "month" } = {}) {
   const byRate = {};
   rows.forEach((i) => (i.items || []).forEach((l) => (byRate[`${n(l.gst_rate)}%`] = r2((byRate[`${n(l.gst_rate)}%`] || 0) + n(l.amount)))));
   const sum = (k) => r2(Object.values(groups).reduce((s, g) => s + g[k], 0));
-  return { from: from || "start", to: to || "today", group, totals: { invoices: rows.length, taxable: sum("taxable"), cgst: sum("cgst"), sgst: sum("sgst"), igst: sum("igst"), total: sum("total"), received: sum("received") }, line_value_by_gst_rate: byRate, rows: groups };
+  return { from: from || "start", to: to || "today", group, totals: { invoices: rows.length, before_discount: sum("before_discount"), discount: sum("discount"), settled_discount: sum("settled_discount"), taxable: sum("taxable"), cgst: sum("cgst"), sgst: sum("sgst"), igst: sum("igst"), total: sum("total"), received: sum("received") }, line_value_by_gst_rate: byRate, rows: groups };
 }
 
 export async function editPayroll({ month, staff, allowances, overtime_amount, deductions, advance, notes }) {
@@ -898,7 +964,7 @@ export async function removeInvoicePayment({ payment_id }) {
   const inv = await E.Invoice.get(p.invoice_id);
   await E.Payment.delete(p.id);
   const paid = Math.max(0, n(inv.paid_amount) - n(p.amount));
-  const status = inv.status === "cancelled" ? "cancelled" : paid >= n(inv.total) - 0.5 ? "paid" : paid > 0 ? "partial" : "unpaid";
+  const status = inv.status === "cancelled" ? "cancelled" : paymentStatus(inv, paid);
   return invSummary(await E.Invoice.update(inv.id, { paid_amount: paid, status }));
 }
 
@@ -962,6 +1028,8 @@ export async function saveOrder(input) {
     received_via: oneOf(RECEIVED_VIA, f.received_via, "received_via"), status: oneOf(ORDER_STATUS.filter((x) => x.value !== "invoiced"), f.status, "status"),
     order_date: f.order_date ? dateOk(f.order_date, "order_date") : undefined, needed_by: f.needed_by ? dateOk(f.needed_by, "needed_by") : undefined,
     estimated_value: f.estimated_value != null ? n(f.estimated_value) : undefined,
+    agreed_discount_type: f.agreed_discount_type, agreed_discount_value: f.agreed_discount_value != null ? n(f.agreed_discount_value) : undefined,
+    agreed_discount_reason: f.agreed_discount_reason ? oneOf(DISCOUNT_REASONS, f.agreed_discount_reason, "agreed_discount_reason") : undefined,
   });
   if (data.status === "delivered") data.delivered_date = todayISO();
   if (party) {

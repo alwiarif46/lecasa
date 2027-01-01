@@ -18,6 +18,7 @@ import { ORDER_STATUS, OPEN_ORDER, RECEIVED_VIA, nextOrderNumber, orderStatus, s
 import { cn } from "@/lib/utils";
 import { CommissionFields, CommissionTable, useCommissionData, commissionTotals } from "@/components/commissions/Commissions";
 import { commissionFromOrder, termsText } from "@/lib/commission";
+import { DISCOUNT_REASONS } from "@/lib/discounts";
 
 export const OrdersRoute = page("/orders", OrdersPage);
 
@@ -130,6 +131,7 @@ function OrdersPage() {
                         <td className="px-5 py-3">
                           <p className="max-w-[260px]">{o.description}</p>
                           {o.estimated_value ? <p className="num text-[12px] text-muted-foreground">about {inr(o.estimated_value)}</p> : null}
+                          {Number(o.agreed_discount_value) > 0 ? <p className="text-[12px] text-muted-foreground">Discount agreed: {o.agreed_discount_type === "pct" ? `${o.agreed_discount_value}%` : inr(o.agreed_discount_value)}</p> : null}
                           {o.site_name ? <p className="text-[12px] text-muted-foreground">Site: {o.site_name}</p> : null}
                         </td>
                         <td className="px-5 py-3">
@@ -174,7 +176,7 @@ function OrdersPage() {
   );
 }
 
-const BLANK = { party_id: "", ordered_by_name: "", ordered_by_phone: "", received_via: "call", received_by_staff_id: "", order_date: "", needed_by: "", description: "", estimated_value: "", site_id: "", status: "new", notes: "", commission_basis: "", commission_rate: "", commission_due_on: "payment", commission_to_contractor_id: "", commission_to_name: "", commission_to_phone: "" };
+const BLANK = { party_id: "", ordered_by_name: "", ordered_by_phone: "", received_via: "call", received_by_staff_id: "", order_date: "", needed_by: "", description: "", estimated_value: "", site_id: "", status: "new", notes: "", agreed_discount_type: "amount", agreed_discount_value: "", agreed_discount_reason: "", commission_basis: "", commission_rate: "", commission_due_on: "payment", commission_to_contractor_id: "", commission_to_name: "", commission_to_phone: "" };
 
 export function OrderDialog({ open, onOpenChange, record, orders = [], parties = [], staff = [], sites = [], contractors = [], onSaved }) {
   const [form, setForm] = useState(BLANK);
@@ -204,7 +206,7 @@ export function OrderDialog({ open, onOpenChange, record, orders = [], parties =
       const { _commission_who, ...clean } = form;
       const payload = {
         ...clean, commission_rate: Number(form.commission_rate) || 0, commission_to_name: form.commission_to_name.trim(), party_name: party?.name || "", site_name: site?.name || "", received_by_name: taker?.name || "",
-        estimated_value: Number(form.estimated_value) || 0, ordered_by_name: form.ordered_by_name.trim(), description: form.description.trim(),
+        estimated_value: Number(form.estimated_value) || 0, agreed_discount_value: Number(form.agreed_discount_value) || 0, ordered_by_name: form.ordered_by_name.trim(), description: form.description.trim(),
       };
       if (record?.id) {
         await base44.entities.Order.update(record.id, payload);
@@ -249,6 +251,17 @@ export function OrderDialog({ open, onOpenChange, record, orders = [], parties =
         <Field label="Site (optional)"><Picker id="ord-site" value={form.site_id} onChange={setVal("site_id")} placeholder="None" options={sites.map((s) => ({ value: s.id, label: s.name }))} /></Field>
         {record ? <Field label="Status"><Picker id="ord-status" value={form.status} onChange={setVal("status")} options={ORDER_STATUS.filter((s) => s.value !== "invoiced" || record.invoice_id)} /></Field> : null}
         <Field label="Notes" className={record ? "" : "col-span-2"}><Input id="ord-notes" value={form.notes} onChange={set("notes")} /></Field>
+        <Field label="Discount agreed with the client">
+          <span className="flex gap-1.5">
+            <span className="inline-flex overflow-hidden rounded-md border border-input text-[12px]">
+              {[["amount", "₹"], ["pct", "%"]].map(([v, l]) => (
+                <button key={v} type="button" aria-pressed={form.agreed_discount_type === v} onClick={() => setForm((f) => ({ ...f, agreed_discount_type: v }))} className={`h-10 w-9 ${form.agreed_discount_type === v ? "bg-ink text-paper" : "bg-card hover:bg-muted"}`}>{l}</button>
+              ))}
+            </span>
+            <Input id="ord-disc" type="number" min="0" step="any" value={form.agreed_discount_value} onChange={set("agreed_discount_value")} placeholder="None" />
+          </span>
+        </Field>
+        <Field label="Why the discount">{Number(form.agreed_discount_value) > 0 ? <Picker id="ord-disc-reason" value={form.agreed_discount_reason} onChange={setVal("agreed_discount_reason")} placeholder="Choose" options={DISCOUNT_REASONS.filter((r) => r.value !== "settlement")} /> : <p className="pt-2 text-[12px] text-muted-foreground">It fills into the invoice.</p>}</Field>
         <CommissionFields form={form} setForm={setForm} contractors={contractors} />
       </div>
       {record && !record.invoice_id ? (
