@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CompanyFoot, CompanyHead } from "@/components/docs/CompanyBlock";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Plus, FileText, ChevronRight, ArrowLeft, Printer, IndianRupee, Trash2, Ban, MessageCircle, Mail, Check, FileMinus, Truck } from "lucide-react";
+import { Plus, FileText, ChevronRight, ArrowLeft, Printer, IndianRupee, Trash2, Ban, MessageCircle, Mail, Check, FileMinus, Truck, CircleCheck, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
 import { page } from "@/routes/root";
@@ -9,6 +9,8 @@ import { PageHeader, TableCard, EmptyState, SearchField, Field } from "@/compone
 import StatusPill from "@/components/common/StatusPill";
 import Picker from "@/components/common/Picker";
 import PaymentDialog from "@/components/invoices/PaymentDialog";
+import { MarkPaidDialog, MarkUnpaidDialog } from "@/components/invoices/MarkPaidDialogs";
+import { undoable } from "@/lib/markPaid";
 import PaymentLinkPanel from "@/components/payments/PaymentLinkPanel";
 import useCollection from "@/hooks/useCollection";
 import { Button } from "@/components/ui/button";
@@ -435,6 +437,8 @@ function InvoiceDetailPage() {
   const [invoice, setInvoice] = useState(null);
   const [loading, setLoading] = useState(true);
   const [payOpen, setPayOpen] = useState(false);
+  const [markOpen, setMarkOpen] = useState(false);
+  const [unmarkOpen, setUnmarkOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0);
@@ -485,6 +489,7 @@ function InvoiceDetailPage() {
 
   const cancelled = invoice.status === "cancelled";
   const balance = invoiceBalance(invoice);
+  const canUnmark = !cancelled && balance <= 0 && undoable(payments).length > 0;
 
   const cancelInvoice = async () => {
     setBusy(true);
@@ -534,7 +539,9 @@ function InvoiceDetailPage() {
               <Button variant="outline" className="gap-1.5" onClick={() => window.print()}><Printer className="h-4 w-4" /> Print</Button>
               {!cancelled ? <Button asChild variant="outline" className="gap-1.5"><Link to="/challans/new" search={{ invoice: invoice.id }}><Truck className="h-4 w-4" /> Challan</Link></Button> : null}
               {!cancelled ? <Button asChild variant="outline" className="gap-1.5"><Link to="/credit-notes/new" search={{ invoice: invoice.id }}><FileMinus className="h-4 w-4" /> Credit note</Link></Button> : null}
-              {balance > 0 ? <Button className="gap-1.5" onClick={() => setPayOpen(true)}><IndianRupee className="h-4 w-4" /> Record payment</Button> : null}
+              {balance > 0 ? <Button variant="outline" className="gap-1.5" onClick={() => setPayOpen(true)}><IndianRupee className="h-4 w-4" /> Record payment</Button> : null}
+              {balance > 0 ? <Button className="gap-1.5" onClick={() => setMarkOpen(true)}><CircleCheck className="h-4 w-4" /> Mark as paid</Button> : null}
+              {canUnmark ? <Button variant="outline" className="gap-1.5" onClick={() => setUnmarkOpen(true)}><Undo2 className="h-4 w-4" /> Mark as unpaid</Button> : null}
             </>
           }
         />
@@ -676,6 +683,8 @@ function InvoiceDetailPage() {
 
       {!cancelled ? <SendPanel invoice={invoice} balance={balance} partyPhone={partyPhone} partyEmail={partyEmail} onChanged={refresh} /> : null}
       {!cancelled ? <PaymentLinkPanel invoice={invoice} balance={balance} partyPhone={partyPhone} onPaid={refresh} /> : null}
+      <MarkPaidDialog open={markOpen} onOpenChange={setMarkOpen} invoice={invoice} onSaved={refresh} />
+      <MarkUnpaidDialog open={unmarkOpen} onOpenChange={setUnmarkOpen} invoice={invoice} payments={payments} onSaved={refresh} />
       <PaymentDialog open={payOpen} onOpenChange={setPayOpen} invoice={invoice} onSaved={refresh} />
       <AlertDialog open={cancelOpen} onOpenChange={setCancelOpen}>
         <AlertDialogContent>
