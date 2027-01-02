@@ -940,6 +940,20 @@ export async function listParties({ include_inactive = false } = {}) {
     });
 }
 
+/** Your own company's details: one record, printed on documents. */
+export async function saveCompany(input) {
+  const data = clean(input);
+  if (data.gstin) {
+    const g = checkGstin(data.gstin);
+    if (!g.ok) fail(g.error);
+    data.gstin = g.gstin;
+    if (g.state && !data.state) data.state = g.state;
+  }
+  const [rec] = await E.Company.filter({}, { sort: "created_date", limit: 1 });
+  if (!rec && !String(data.name || "").trim()) fail("Company name is required");
+  return rec ? E.Company.update(rec.id, data) : E.Company.create(data);
+}
+
 export async function upsertSupplier(input) {
   const { id, ...f } = input;
   const data = clean(f);

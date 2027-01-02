@@ -9,6 +9,8 @@ import { PageHeader, TableCard, EmptyState, SearchField, Field } from "@/compone
 import StatusPill from "@/components/common/StatusPill";
 import Picker from "@/components/common/Picker";
 import useCollection from "@/hooks/useCollection";
+import { CompanyFoot } from "@/components/docs/CompanyBlock";
+import { useCompany } from "@/lib/company";
 import { DocItems, DocPaper, DocTotals, Line, partyAddress } from "@/components/docs/DocPaper";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -377,7 +379,7 @@ function ProformaDetail() {
         party={{ name: doc.party_name, address: doc.party_address, gstin: doc.party_gstin }}
         meta={[{ label: "Date", value: formatDate(doc.proforma_date) }, { label: "Valid till", value: formatDate(doc.valid_until) }, { label: "Place of supply", value: doc.place_of_supply }]}
         notes={doc.notes}
-        footer={<p className="mt-6 text-center text-[11px] text-muted-foreground">This is a proforma invoice, not a tax invoice. GST is charged on the tax invoice.</p>}
+        footer={<><CompanyFoot /><p className="mt-6 text-center text-[11px] text-muted-foreground">This is a proforma invoice, not a tax invoice. GST is charged on the tax invoice.</p></>}
       >
         <DocItems items={doc.items} />
         <DocTotals doc={doc} />
@@ -645,6 +647,7 @@ function CreditNoteDetail() {
         party={{ name: doc.party_name, address: doc.party_address, gstin: doc.party_gstin }}
         meta={[{ label: "Date", value: formatDate(doc.date) }, { label: "Original invoice", value: `${doc.invoice_number} · ${formatDate(doc.invoice_date)}` }, { label: "Reason", value: creditReasonLabel(doc.reason) }, { label: "Place of supply", value: doc.place_of_supply }]}
         notes={doc.notes}
+        footer={<CompanyFoot bank={false} />}
       >
         <DocItems items={doc.items} />
         <DocTotals
@@ -843,7 +846,7 @@ function ChallanDetail() {
         notes={doc.notes}
         footer={
           <div className="mt-12 grid grid-cols-2 gap-10 text-[12px] text-muted-foreground">
-            <div className="border-t border-border pt-2">For LeCasa</div>
+            <div className="border-t border-border pt-2"><SignedFor /></div>
             <div className="border-t border-border pt-2 text-right">Received in good condition · name, sign and date</div>
           </div>
         }
@@ -865,4 +868,8 @@ function ChallanDetail() {
       <Confirm open={confirm} onOpenChange={setConfirm} title={`Cancel ${doc.challan_number}?`} body="It stays in the list as cancelled." action="Cancel challan" busy={busy} onConfirm={() => setStatus("cancelled", {}, "Challan cancelled")} />
     </>
   );
+}
+
+function SignedFor() {
+  return <>For {useCompany()?.name || "LeCasa"}</>;
 }

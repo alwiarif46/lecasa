@@ -215,6 +215,11 @@ await t("cancel_advance", { advance: extraAdv.id });
 const st3 = await t("party_statement", { party: "Valid GST Co" });
 const open3 = st3.invoices.reduce((x, i) => x + i.balance, 0);
 if (Math.abs(st3.balance - (open3 - st3.advance_unused)) > 1) { failures += 1; console.log(`FAIL identity ${st3.balance} vs ${open3} - ${st3.advance_unused}`); } else console.log(`     after cancelling the credit note and the advance: balance ${st3.balance} = open ${open3} - advance ${st3.advance_unused}`);
+await t("save_company", { city: "Pulwama" }, true);
+await t("save_company", { name: "Test Windows Co", gstin: "01AAFCG5521K1ZX" }, true);
+const co1 = await t("save_company", { name: "Test Windows Co", address: "Industrial Estate" });
+const co2 = await t("save_company", { city: "Pulwama" });
+if (co1.id !== co2.id || co2.name !== "Test Windows Co") { failures += 1; console.log("FAIL company is not one record"); }
 // Extra earnings count as due before they are paid, and paying them does not count them twice
 const ck = (ok, what, got) => { if (!ok) failures += 1; console.log(`${ok ? "    " : "FAIL"} ${what}: ${JSON.stringify(got)}`); };
 await t("save_staff", { name: "Earning Test", monthly_salary: 10000, join_date: "2024-01-01" });

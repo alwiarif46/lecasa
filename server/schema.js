@@ -1,5 +1,6 @@
 // What each record holds. Shown to Claude by describe_data and used to check imports.
 export const ENTITIES = {
+  Company: { about: "Your own company, one record, printed on every document. Use save_company", required: ["name"], fields: "name, gstin, address, city, state, pincode, phone, email, website, bank_name, bank_account_name, bank_account, bank_ifsc, upi_id, terms" },
   Party: { about: "Customer (client) billed on invoices", required: ["name"], fields: "name, contact_person, phone, email, gstin, billing_address, city, state, pincode, credit_limit, opening_balance, status(active|inactive), notes" },
   Supplier: { about: "Vendor the factory buys from", required: ["name"], fields: "name, contact_person, phone, email, gstin, city, state, materials_supplied, payment_terms, status, notes" },
   Product: { about: "Stock item or finished door/window", required: ["name"], fields: "name, sku, category(UPVC Profile|Glass|Hardware|Finished Door|Finished Window|Other), unit(mtr|sqft|pcs|kg|set), hsn_code, gst_rate, purchase_price, selling_price, stock_qty, min_stock, location, status" },

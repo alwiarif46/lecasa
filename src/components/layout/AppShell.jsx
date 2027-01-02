@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, Navigate, Outlet, useRouterState } from "@tanstack/react-router";
 import {
-  LayoutDashboard, Users, Truck, FileText, Boxes, HardHat, CalendarCheck, Wallet, Receipt, Route as RouteIcon, Menu, RotateCcw, MapPin, UsersRound, Hammer, LocateFixed, LogIn, LogOut, ClipboardPen, History, KeyRound, Banknote, ClipboardList, BadgePercent, FileSignature, FileMinus, PackageCheck,
+  LayoutDashboard, Users, Truck, FileText, Boxes, HardHat, CalendarCheck, Wallet, Receipt, Route as RouteIcon, Menu, RotateCcw, MapPin, UsersRound, Hammer, LocateFixed, LogIn, LogOut, ClipboardPen, History, KeyRound, Banknote, ClipboardList, BadgePercent, FileSignature, FileMinus, PackageCheck, Building2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { base44, IS_REMOTE } from "@/api/base44Client";
@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import LoginScreen from "@/components/auth/LoginScreen";
 import useAuth from "@/hooks/useAuth";
+import { loadCompany } from "@/lib/company";
 import { canAccess, homeFor, roleLabel } from "@/lib/auth";
 import { Logo } from "@/components/brand/Logo";
 
@@ -49,9 +50,9 @@ const GROUPS = [
       { label: "Staff", to: "/staff", icon: HardHat },
       { label: "Attendance", to: "/attendance", icon: CalendarCheck },
       { label: "Payroll", to: "/payroll", icon: Wallet },
-      { label: "Users and logins", to: "/users", icon: KeyRound },
     ],
   },
+  { title: "Settings", items: [{ label: "Company details", to: "/company", icon: Building2 }, { label: "Users and logins", to: "/users", icon: KeyRound }] },
 ];
 
 function Wordmark() {
@@ -142,6 +143,10 @@ export default function AppShell() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const [open, setOpen] = useState(false);
   const { user, ready } = useAuth();
+  const isOwner = user?.role === "owner";
+  useEffect(() => {
+    if (isOwner) loadCompany().catch(() => {});
+  }, [isOwner]);
 
   if (!ready) return <div className="min-h-screen bg-card" />;
   if (!user) return <LoginScreen />;

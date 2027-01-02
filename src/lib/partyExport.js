@@ -2,6 +2,7 @@
 import { jsPDF } from "jspdf";
 import { formatDate, inr } from "@/lib/format";
 import { downloadCsv, safeFilePart } from "@/lib/csv";
+import { companyAddress, getCompany } from "@/lib/company";
 import logoPng from "@/assets/logo.png?inline";
 
 /** Lé-Casa logo at the top left of a PDF page; returns the height used. */
@@ -13,6 +14,21 @@ export function pdfLogo(doc, x, y, width = 20) {
     doc.setFont("helvetica", "bold");
     doc.setFontSize(14);
     doc.text("Le-Casa", x, y + 6);
+  }
+  const c = getCompany();
+  if (c.name) {
+    // The built-in PDF font has Latin letters only.
+    const plain = (v) => String(v || "").replace(/[^\x20-\x7e]/g, "");
+    const left = x + width + 5;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10);
+    doc.setTextColor(20);
+    doc.text(doc.splitTextToSize(plain(c.name), 82)[0], left, y + 4);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.5);
+    doc.setTextColor(110);
+    const lines = [...doc.splitTextToSize(plain(companyAddress(c)), 82).slice(0, 2), [c.gstin && `GSTIN ${c.gstin}`, c.phone && `Phone ${plain(c.phone)}`].filter(Boolean).join("   ")].filter(Boolean);
+    lines.forEach((l, i) => doc.text(l, left, y + 8 + i * 3.6));
   }
   return h;
 }
@@ -87,7 +103,6 @@ export function exportStatementPdf(party, ledger, { from, to, aging, agingLabels
   doc.setTextColor(120);
   doc.text(`Period: ${period(from, to)}`, right, m + 8.5, { align: "right" });
   doc.setFontSize(7.5);
-  doc.text("UPVC doors and windows", m, m - 2 + logoH + 3.5);
   y = m - 2 + logoH + 6;
   doc.setDrawColor(225);
   doc.setLineWidth(0.3);

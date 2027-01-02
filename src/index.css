@@ -36,3 +36,4 @@ input, select, textarea { font-size: 16px; }
   .num { font-variant-numeric: tabular-nums; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+@media print { [data-sonner-toaster] { display: none !important; } }
