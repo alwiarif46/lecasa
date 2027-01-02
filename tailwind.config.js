@@ -1,6 +1,8 @@
 const c = (v) => `hsl(var(--${v}) / <alpha-value>)`;
 
 export default {
+  // The app is always white: dark: styles never follow the device setting.
+  darkMode: ["selector", '[data-theme="dark"]'],
   content: ["./index.html", "./src/**/*.{js,jsx}"],
   theme: {
     extend: {

@@ -60,8 +60,8 @@ function Wordmark() {
     <Link to={homeFor(user?.role)} className="flex items-center gap-3">
       <LogoTile className="h-10 w-10" />
       <span className="leading-none">
-        <LogoWord className="block text-[17px] text-paper" />
-        <span className="mt-1 block text-[11px] text-paper/50">UPVC doors and windows</span>
+        <LogoWord className="block text-[17px] text-foreground" />
+        <span className="mt-1 block text-[11px] text-muted-foreground">UPVC doors and windows</span>
       </span>
     </Link>
   );
@@ -74,7 +74,7 @@ function NavList({ pathname, onNavigate }) {
     <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
       {groups.map((group) => (
         <div key={group.title}>
-          <p className="mb-1.5 px-3 text-[11px] font-semibold text-paper/40">{group.title}</p>
+          <p className="mb-1.5 px-3 text-[11px] font-semibold text-muted-foreground">{group.title}</p>
           <ul className="space-y-0.5">
             {group.items.map((item) => {
               const active = item.exact ? pathname === item.to : pathname.startsWith(item.to);
@@ -86,10 +86,10 @@ function NavList({ pathname, onNavigate }) {
                     onClick={onNavigate}
                     className={cn(
                       "group flex items-center gap-3 rounded-lg px-3 py-2.5 text-[14px] transition-colors",
-                      active ? "bg-paper/10 font-semibold text-paper" : "text-paper/65 hover:bg-paper/5 hover:text-paper"
+                      active ? "bg-muted font-semibold text-foreground" : "text-foreground/80 hover:bg-muted hover:text-foreground"
                     )}
                   >
-                    <Icon className={cn("h-4 w-4 shrink-0", active ? "text-clay" : "text-paper/40 group-hover:text-paper/70")} strokeWidth={1.6} />
+                    <Icon className={cn("h-4 w-4 shrink-0", active ? "text-clay" : "text-muted-foreground group-hover:text-foreground/80")} strokeWidth={1.6} />
                     <span className="truncate">{item.label}</span>
                   </Link>
                 </li>
@@ -106,13 +106,13 @@ function Footer() {
   const [confirm, setConfirm] = useState(false);
   const { user, logout } = useAuth();
   return (
-    <div className="border-t border-paper/10 p-4 text-[12px] text-paper/50">
+    <div className="border-t border-border p-4 text-[12px] text-muted-foreground">
       <div className="mb-3 flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <p className="truncate text-[13px] font-semibold text-paper">{user?.name}</p>
+          <p className="truncate text-[13px] font-semibold text-foreground">{user?.name}</p>
           <p>{roleLabel(user?.role)}</p>
         </div>
-        <button type="button" onClick={logout} className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-2 text-paper/70 hover:bg-paper/10 hover:text-paper"><LogOut className="h-3.5 w-3.5" /> Log out</button>
+        <button type="button" onClick={logout} className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-2 text-foreground/80 hover:bg-muted hover:text-foreground"><LogOut className="h-3.5 w-3.5" /> Log out</button>
       </div>
       <p>{IS_REMOTE ? "Shared data: everyone sees the same records." : "Local mode: data is saved in this browser only."}</p>
       {IS_REMOTE || user?.role !== "owner" ? null : confirm ? (
@@ -128,12 +128,12 @@ function Footer() {
           >
             Erase and restore
           </button>
-          <button type="button" className="rounded-md px-3 py-2 text-paper/70 hover:bg-paper/10" onClick={() => setConfirm(false)}>
+          <button type="button" className="rounded-md px-3 py-2 text-foreground/80 hover:bg-muted" onClick={() => setConfirm(false)}>
             Keep
           </button>
         </div>
       ) : (
-        <button type="button" onClick={() => setConfirm(true)} className="mt-2 inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-paper/70 hover:bg-paper/10 hover:text-paper">
+        <button type="button" onClick={() => setConfirm(true)} className="mt-2 inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-foreground/80 hover:bg-muted hover:text-foreground">
           <RotateCcw className="h-3.5 w-3.5" /> Reset sample data
         </button>
       )}
@@ -146,13 +146,13 @@ export default function AppShell() {
   const [open, setOpen] = useState(false);
   const { user, ready } = useAuth();
 
-  if (!ready) return <div className="min-h-screen bg-ink" />;
+  if (!ready) return <div className="min-h-screen bg-card" />;
   if (!user) return <LoginScreen />;
   if (!canAccess(user.role, pathname)) return <Navigate to={homeFor(user.role)} replace />;
 
   return (
     <div className="min-h-screen bg-background">
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-[248px] flex-col bg-ink print:hidden lg:flex">
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-[248px] flex-col border-r border-border bg-card print:hidden lg:flex">
         <div className="px-5 pb-3 pt-6">
           <Wordmark />
         </div>
@@ -167,7 +167,7 @@ export default function AppShell() {
                 <Menu className="h-5 w-5" />
               </Button>
             </SheetTrigger>
-            <SheetContent side="left" className="flex w-[272px] flex-col border-0 bg-ink p-0">
+            <SheetContent side="left" className="flex w-[272px] flex-col border-0 bg-card p-0">
               <SheetTitle className="sr-only">Navigation</SheetTitle>
               <div className="px-5 pb-3 pt-6">
                 <Wordmark />

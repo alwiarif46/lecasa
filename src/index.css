@@ -2,16 +2,17 @@
 @tailwind components;
 @tailwind utilities;
 
+/* White theme for everyone, whatever the device is set to. */
 :root {
   color-scheme: light;
-  --background: 40 20% 97%;
+  --background: 0 0% 100%;
   --foreground: 220 20% 10%;
   --card: 0 0% 100%;
   --popover: 0 0% 100%;
-  --muted: 40 14% 93%;
+  --muted: 220 14% 96%;
   --muted-foreground: 220 8% 42%;
-  --border: 40 10% 86%;
-  --input: 40 10% 84%;
+  --border: 220 13% 89%;
+  --input: 220 12% 84%;
   --ring: 18 62% 46%;
   --primary: 220 24% 12%;
   --primary-foreground: 0 0% 100%;
@@ -21,41 +22,6 @@
   --paper: 40 30% 97%;
   --clay: 18 62% 46%;
   --chart-1: 18 62% 46%;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --background: 220 18% 8%;
-    --foreground: 40 20% 94%;
-    --card: 220 16% 12%;
-    --popover: 220 16% 12%;
-    --muted: 220 12% 17%;
-    --muted-foreground: 220 8% 65%;
-    --border: 220 10% 22%;
-    --input: 220 10% 26%;
-    --primary: 40 20% 94%;
-    --primary-foreground: 220 24% 10%;
-    --ink: 220 24% 5%;
-    --clay: 18 70% 58%;
-    --chart-1: 18 70% 58%;
-  }
-}
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --background: 220 18% 8%;
-  --foreground: 40 20% 94%;
-  --card: 220 16% 12%;
-  --popover: 220 16% 12%;
-  --muted: 220 12% 17%;
-  --muted-foreground: 220 8% 65%;
-  --border: 220 10% 22%;
-  --input: 220 10% 26%;
-  --primary: 40 20% 94%;
-  --primary-foreground: 220 24% 10%;
-  --ink: 220 24% 5%;
-  --clay: 18 70% 58%;
-  --chart-1: 18 70% 58%;
 }
 
 * { border-color: hsl(var(--border)); min-width: 0; }
