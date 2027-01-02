@@ -95,6 +95,11 @@ export function buildServer() {
     if (MONEY_OUT.has(entity)) throw new ops.OpError("Payees, payouts and payment links change only through their own tools or the app.");
     if (entity === "Product" && "stock_qty" in changes) throw new ops.OpError("Use adjust_stock so the stock register stays correct.");
     if (entity === "Invoice" && Object.keys(changes).some((k) => !["notes", "due_date", "place_of_supply"].includes(k))) throw new ops.OpError("Invoices only allow notes, due_date and place_of_supply to change here. Cancel and recreate to change items or amounts; payments go through record_invoice_payment.");
+    // An advance that was really a payment against the balance: same money, so the balance does not move.
+    if (entity === "Advance" && Object.keys(changes).length === 1 && changes.source === "account") {
+      const a = await E.Advance.get(id);
+      return ops.moveAdvancesToAccount({ party: a.party_id, advances: [id] });
+    }
     if (["CreditNote", "Advance"].includes(entity) && Object.keys(changes).some((k) => k !== "notes")) throw new ops.OpError(`${entity === "CreditNote" ? "Credit notes" : "Advances"} only allow notes to change here, because amounts feed the ledger. Use cancel_credit_note or cancel_advance, then make it again.`);
     if (entity === "Proforma" && Object.keys(changes).some((k) => !["notes", "valid_until", "status"].includes(k))) throw new ops.OpError("Change proforma items in the app, so totals and tax are worked out again.");
     if (["Payment", "StockMovement", "SiteCheckin"].includes(entity)) throw new ops.OpError(`${entity} records are a register and are not edited. ${entity === "Payment" ? "Use remove_invoice_payment and record it again." : ""}`.trim());

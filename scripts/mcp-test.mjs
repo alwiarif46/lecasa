@@ -222,6 +222,11 @@ await t("record_party_payment", { party: "Running Account Co", amount: 30000, mo
 await t("record_advance", { party: "Running Account Co", amount: 20000, mode: "bank", date: "2025-04-18" });
 const mv = await t("move_advances_to_account", { party: "Running Account Co" });
 check(mv.total === 20000 && mv.balance_now === 50000, "moved advance keeps the balance", mv);
+const one = await t("record_advance", { party: "Running Account Co", amount: 100 });
+const oneMoved = await t("update_record", { entity: "Advance", id: one.id, changes: { source: "account" } });
+check(oneMoved.total === 100 && oneMoved.balance_now === 49900, "one advance moved by id", oneMoved);
+await t("update_record", { entity: "Advance", id: one.id, changes: { amount: 5 } }, true);
+await t("cancel_advance", { advance: one.id });
 let ra = await t("party_statement", { party: "Running Account Co" });
 check(ra.balance === 50000 && ra.advance_unused === 0 && ra.payments_on_account === 50000 && ra.ledger.rows.every((r) => r.label.startsWith("Payment")), "account payments are not advances", [ra.balance, ra.advance_unused, ra.ledger.rows.map((r) => r.label)]);
 const rb = await t("create_invoice", { party: "Running Account Co", invoice_date: "2025-05-01", due_date: "2025-05-08", items: [{ description: "Window", qty: 1, rate: 10000, gst_rate: 18 }] });
