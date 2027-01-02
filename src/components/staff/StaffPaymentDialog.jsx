@@ -61,10 +61,10 @@ export default function StaffPaymentDialog({ open, onOpenChange, staff, onSaved 
   const hint = {
     salary: "Counts as salary paid out for that month.",
     advance: "Reduces what is due. Payroll deducts it automatically.",
-    bonus: "Adds to earnings and counts as paid.",
-    overtime: "Adds to earnings and counts as paid.",
-    reimbursement: "Adds to earnings and counts as paid.",
-    other: "Adds to earnings and counts as paid.",
+    bonus: "Counts as paid. Settles the same kind of extra earning for that month, and anything beyond it is added to earnings.",
+    overtime: "Counts as paid. Settles the same kind of extra earning for that month, and anything beyond it is added to earnings.",
+    reimbursement: "Counts as paid. Settles the same kind of extra earning for that month, and anything beyond it is added to earnings.",
+    other: "Counts as paid. Settles the same kind of extra earning for that month, and anything beyond it is added to earnings.",
   }[form.type];
 
   return (

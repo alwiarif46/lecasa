@@ -215,6 +215,23 @@ await t("cancel_advance", { advance: extraAdv.id });
 const st3 = await t("party_statement", { party: "Valid GST Co" });
 const open3 = st3.invoices.reduce((x, i) => x + i.balance, 0);
 if (Math.abs(st3.balance - (open3 - st3.advance_unused)) > 1) { failures += 1; console.log(`FAIL identity ${st3.balance} vs ${open3} - ${st3.advance_unused}`); } else console.log(`     after cancelling the credit note and the advance: balance ${st3.balance} = open ${open3} - advance ${st3.advance_unused}`);
+// Extra earnings count as due before they are paid, and paying them does not count them twice
+const ck = (ok, what, got) => { if (!ok) failures += 1; console.log(`${ok ? "    " : "FAIL"} ${what}: ${JSON.stringify(got)}`); };
+await t("save_staff", { name: "Earning Test", monthly_salary: 10000, join_date: "2024-01-01" });
+const due = async () => { const l = await t("staff_ledger", { staff: "Earning Test" }); const m = l.months.find((x) => x.month === "2025-03") || {}; return [m.earned, m.paid, m.due]; };
+await t("add_staff_earning", { staff: "Earning Test", type: "overtime", hours: 10, rate: 100, month: "2025-03" });
+await t("add_staff_earning", { staff: "Earning Test", type: "bonus", amount: 500, month: "2025-03" });
+await t("add_staff_earning", { staff: "Earning Test", type: "bonus" }, true);
+let dv = await due();
+ck(String(dv) === "1500,0,1500", "unpaid earnings are due", dv);
+await t("pay_staff", { staff: "Earning Test", type: "overtime", amount: 1000, month: "2025-03" });
+await t("pay_staff", { staff: "Earning Test", type: "bonus", amount: 700, month: "2025-03" });
+dv = await due();
+ck(String(dv) === "1700,1700,0", "paying them settles them, the extra 200 bonus is a new earning", dv);
+await t("pay_staff", { staff: "Earning Test", type: "other", amount: 300, month: "2025-03" });
+dv = await due();
+ck(String(dv) === "2000,2000,0", "a payment with no earning behind it works as before", dv);
+
 // Payments against the running balance: an opening balance, part payments, no bill needed
 const check = (ok, what, got) => { if (!ok) failures += 1; console.log(`${ok ? "    " : "FAIL"} ${what}: ${JSON.stringify(got)}`); };
 await t("save_party", { name: "Running Account Co", opening_balance: 100000 });

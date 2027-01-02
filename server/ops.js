@@ -502,6 +502,15 @@ export async function markPayrollPaid({ month, staff, paid_date }) {
   return E.Payroll.update(rec.id, { status: "paid", paid_date: dateOk(paid_date) });
 }
 
+/** Extra earnings (overtime, bonus): what is owed goes up, nothing is marked paid. */
+export async function addStaffEarning({ staff, amount, type = "overtime", hours, rate, date, month, notes = "" }) {
+  const s = await person(staff);
+  const v = amount != null ? r2(amount) : r2(n(hours) * n(rate));
+  if (v <= 0) fail("Give an amount, or hours and rate");
+  const d = dateOk(date);
+  return E.StaffEarning.create(clean({ staff_id: s.id, staff_name: s.name, type, amount: v, hours, rate, date: d, month: month ? monthOk(month) : d.slice(0, 7), notes }));
+}
+
 export async function staffPayment({ staff, amount, type = "salary", date, mode = "cash", month, reference = "", notes = "" }) {
   const s = await person(staff);
   if (n(amount) <= 0) fail("Amount must be above zero");
@@ -1035,9 +1044,9 @@ export async function editPayroll({ month, staff, allowances, overtime_amount, d
 
 export async function staffLedger({ staff }) {
   const s = await person(staff);
-  const [att, pay, pmt] = await Promise.all([E.Attendance.filter({ staff_id: s.id }, ALL), E.Payroll.filter({ staff_id: s.id }, ALL), E.StaffPayment.filter({ staff_id: s.id }, { ...ALL, sort: "-date" })]);
-  const rows = buildMonthlyLedger(s, att, pay, pmt).map(({ sheet, ...r }) => ({ ...r, payroll_status: sheet?.status || "none" }));
-  return { staff: s.name, monthly_salary: n(s.monthly_salary), daily_wage: n(s.daily_wage), balance_due: rows.reduce((t, r) => t + r.due, 0), months: rows, recent_payments: pmt.slice(0, 20).map((p) => ({ date: p.date, amount: p.amount, type: p.type, mode: p.mode, month: p.month })) };
+  const [att, pay, pmt, earn] = await Promise.all([E.Attendance.filter({ staff_id: s.id }, ALL), E.Payroll.filter({ staff_id: s.id }, ALL), E.StaffPayment.filter({ staff_id: s.id }, { ...ALL, sort: "-date" }), E.StaffEarning.filter({ staff_id: s.id }, { ...ALL, sort: "-date" })]);
+  const rows = buildMonthlyLedger(s, att, pay, pmt, earn).map(({ sheet, ...r }) => ({ ...r, payroll_status: sheet?.status || "none" }));
+  return { staff: s.name, monthly_salary: n(s.monthly_salary), daily_wage: n(s.daily_wage), balance_due: rows.reduce((t, r) => t + r.due, 0), months: rows, extra_earnings: earn.map((e) => ({ id: e.id, date: e.date, month: e.month, type: e.type, amount: e.amount, hours: e.hours, notes: e.notes })), recent_payments: pmt.slice(0, 20).map((p) => ({ date: p.date, amount: p.amount, type: p.type, mode: p.mode, month: p.month })) };
 }
 
 export async function updateExpense({ id, category, ...f }) {

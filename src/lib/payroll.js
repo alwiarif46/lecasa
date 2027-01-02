@@ -46,7 +46,7 @@ export function monthlyEarning(staff, records = [], month = currentMonth()) {
 const monthOf = (value) => String(value || "").slice(0, 7);
 const isMonth = (value) => /^\d{4}-\d{2}$/.test(value);
 
-export function buildMonthlyLedger(staff, attendance = [], payroll = [], payments = []) {
+export function buildMonthlyLedger(staff, attendance = [], payroll = [], payments = [], earnings = []) {
   const months = new Set();
   const add = (value) => {
     const month = monthOf(value);
@@ -55,6 +55,7 @@ export function buildMonthlyLedger(staff, attendance = [], payroll = [], payment
   attendance.forEach((a) => add(a.date));
   payroll.forEach((p) => add(p.month));
   payments.forEach((p) => add(p.month || p.date));
+  earnings.forEach((e) => add(e.month || e.date));
   add(currentMonth());
 
   return [...months]
@@ -71,7 +72,13 @@ export function buildMonthlyLedger(staff, attendance = [], payroll = [], payment
       const gross = sheet
         ? (Number(sheet.basic) || 0) + (Number(sheet.allowances) || 0) + sheetOvertime
         : monthlyEarning(staff, records, month);
-      const extraEarned = sum("bonus", "reimbursement", "other") + Math.max(0, sum("overtime") - sheetOvertime);
+      // Earnings added on their own count whether or not they are paid. A payment of the same kind for the
+      // same month settles them first, and only the part beyond them is a new earning.
+      const added = (type) => earnings.filter((e) => monthOf(e.month || e.date) === month && (e.type || "other") === type).reduce((total, e) => total + (Number(e.amount) || 0), 0);
+      const extraEarned = ["bonus", "reimbursement", "other", "overtime"].reduce((total, type) => {
+        const known = added(type);
+        return total + known + Math.max(0, sum(type) - known - (type === "overtime" ? sheetOvertime : 0));
+      }, 0);
       const earned = gross - (Number(sheet?.deductions) || 0) + extraEarned;
 
       const salaryPaid = sheet?.status === "paid" ? Number(sheet.net_pay) || 0 : 0;

@@ -18,6 +18,7 @@ export const ENTITIES = {
   Staff: { about: "Employee on payroll", required: ["name"], fields: "name, role, department, phone, email, address, join_date, employment_type(full_time|contract|part_time), monthly_salary, daily_wage, status(active|inactive), notes" },
   Attendance: { about: "One staff member, one day. Use mark_attendance", required: ["staff_id", "date", "status"], fields: "staff_id, staff_name, date, status(present|absent|half_day|leave), check_in, check_out, overtime_hours, notes" },
   Payroll: { about: "Monthly pay record. Use run_payroll", required: ["staff_id", "month"], fields: "staff_id, staff_name, month(YYYY-MM), days_present, days_payable, basic, allowances, overtime_amount, deductions, advance, net_pay, status(draft|paid), paid_date" },
+  StaffEarning: { about: "Extra money a staff member earned (overtime, bonus), whether or not it is paid. Use add_staff_earning", required: ["staff_id", "amount"], fields: "staff_id, staff_name, type(overtime|bonus|reimbursement|other), amount, date, month, hours, rate, notes" },
   StaffPayment: { about: "Salary or advance paid to staff. Use pay_staff", required: ["staff_id", "amount"], fields: "staff_id, staff_name, amount, date, type(salary|advance|bonus|other), mode, month, reference, notes" },
   ExpenseCategory: { about: "Expense head", required: ["name"], fields: "name, status" },
   Expense: { about: "Factory expense. Use add_expenses", required: ["amount", "date"], fields: "date, description, category_id, category_name, amount, paid_to, mode(cash|bank|upi|cheque), reference, notes" },

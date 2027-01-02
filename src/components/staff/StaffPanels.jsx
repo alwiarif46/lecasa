@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { TableCard } from "@/components/common/small";
 import StatusPill from "@/components/common/StatusPill";
 import DeleteButton from "@/components/common/DeleteButton";
+import StaffEarningDialog from "@/components/staff/StaffEarningDialog";
 import StaffPaymentDialog from "@/components/staff/StaffPaymentDialog";
 import { currentMonth, formatDate, formatMonth, inr, num } from "@/lib/format";
 import { downloadCsv, safeFilePart } from "@/lib/csv";
@@ -103,7 +104,7 @@ export function StaffLedger({ rows = [], totals }) {
   return (
     <TableCard
       title="Salary ledger"
-      subtitle="Earned from salary and attendance, less what has been paid"
+      subtitle="Earned from salary, attendance and added earnings, less what has been paid"
       action={
         <div className="text-right">
           <p className="eyebrow">Total due</p>
@@ -146,6 +147,50 @@ export function StaffLedger({ rows = [], totals }) {
         </tbody>
       </table>
     </TableCard>
+  );
+}
+
+export function StaffEarningsPanel({ staff, earnings = [], onChanged }) {
+  const [open, setOpen] = useState(false);
+  const total = earnings.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  return (
+    <>
+      <TableCard
+        title="Extra earnings"
+        subtitle={earnings.length ? `${inr(total)} added on top of salary` : "Overtime, bonus and other earnings, paid or not"}
+        action={<Button className="gap-1.5" onClick={() => setOpen(true)} disabled={!staff?.id}><Plus className="h-4 w-4" /> Add earning</Button>}
+      >
+        {earnings.length === 0 ? (
+          <p className="px-5 py-10 text-center text-xs text-muted-foreground">No extra earnings added yet.</p>
+        ) : (
+          <table className="w-full min-w-[560px] text-left">
+            <thead>
+              <tr className="border-y border-border bg-muted/40 text-[11px] text-muted-foreground">
+                <th className="px-5 py-2.5 font-semibold">Date</th>
+                <th className="px-5 py-2.5 font-semibold">Type</th>
+                <th className="px-5 py-2.5 font-semibold">For month</th>
+                <th className="px-5 py-2.5 font-semibold">Details</th>
+                <th className="px-5 py-2.5 text-right font-semibold">Amount</th>
+                <th className="px-5 py-2.5" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {earnings.map((e) => (
+                <tr key={e.id}>
+                  <td className="num px-5 py-3 text-[13px]">{formatDate(e.date)}</td>
+                  <td className="px-5 py-3"><StatusPill label={e.type || "other"} tone="blue" /></td>
+                  <td className="px-5 py-3 text-[13px] text-muted-foreground">{e.month ? formatMonth(e.month) : "—"}</td>
+                  <td className="px-5 py-3 text-[12px] text-muted-foreground">{[e.hours ? `${num(e.hours)} hours${e.rate ? ` × ${inr(e.rate)}` : ""}` : "", e.notes].filter(Boolean).join(" · ") || "—"}</td>
+                  <td className="num px-5 py-3 text-right text-[13px] font-semibold">{inr(e.amount)}</td>
+                  <td className="px-3 py-1.5"><div className="flex justify-end"><DeleteButton entity="StaffEarning" id={e.id} label="earning" onDeleted={onChanged} /></div></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </TableCard>
+      <StaffEarningDialog open={open} onOpenChange={setOpen} staff={staff} onSaved={onChanged} />
+    </>
   );
 }
 

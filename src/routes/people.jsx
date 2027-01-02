@@ -9,7 +9,7 @@ import { PageHeader, TableCard, EmptyState, SearchField, StatCard } from "@/comp
 import StatusPill from "@/components/common/StatusPill";
 import DeleteButton from "@/components/common/DeleteButton";
 import StaffDialog from "@/components/staff/StaffDialog";
-import { StaffAttendancePanel, StaffLedger, StaffPaymentsPanel } from "@/components/staff/StaffPanels";
+import { StaffAttendancePanel, StaffEarningsPanel, StaffLedger, StaffPaymentsPanel } from "@/components/staff/StaffPanels";
 import PayrollEditDialog from "@/components/payroll/PayrollEditDialog";
 import useCollection from "@/hooks/useCollection";
 import { Button } from "@/components/ui/button";
@@ -128,8 +128,9 @@ function StaffProfilePage() {
   const { items: attendance } = useCollection("Attendance", { query: { staff_id: staffId }, sort: "-date", limit: 5000 });
   const { items: payroll } = useCollection("Payroll", { query: { staff_id: staffId }, sort: "-month", limit: 500 });
   const { items: payments, reload: reloadPayments } = useCollection("StaffPayment", { query: { staff_id: staffId }, sort: "-date", limit: 2000 });
+  const { items: earnings, reload: reloadEarnings } = useCollection("StaffEarning", { query: { staff_id: staffId }, sort: "-date", limit: 2000 });
 
-  const ledger = useMemo(() => (staff ? buildMonthlyLedger(staff, attendance, payroll, payments) : []), [staff, attendance, payroll, payments]);
+  const ledger = useMemo(() => (staff ? buildMonthlyLedger(staff, attendance, payroll, payments, earnings) : []), [staff, attendance, payroll, payments, earnings]);
   const totals = useMemo(() => {
     const earned = ledger.reduce((sum, row) => sum + row.earned, 0);
     const paid = ledger.reduce((sum, row) => sum + row.paid, 0);
@@ -171,6 +172,7 @@ function StaffProfilePage() {
         <StatCard label="Paid days this month" value={num(monthSummary.payable)} hint={`${num(monthSummary.days)} worked · joined ${formatDate(staff.join_date)}`} icon={CalendarCheck} />
       </div>
       <div className="mt-6"><StaffLedger rows={ledger} totals={totals} /></div>
+      <div className="mt-6"><StaffEarningsPanel staff={staff} earnings={earnings} onChanged={reloadEarnings} /></div>
       <div className="mt-6"><StaffAttendancePanel staff={staff} records={attendance} /></div>
       <div className="mt-6"><StaffPaymentsPanel staff={staff} payroll={payroll} payments={payments} onChanged={reloadPayments} /></div>
       <StaffDialog open={editOpen} onOpenChange={setEditOpen} record={staff} onSaved={() => setVersion((v) => v + 1)} />
