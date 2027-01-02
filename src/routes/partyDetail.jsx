@@ -11,7 +11,7 @@ import StatusPill from "@/components/common/StatusPill";
 import PartyDialog from "@/components/parties/PartyDialog";
 import PartyPaymentDialog from "@/components/parties/PartyPaymentDialog";
 import { AdvanceDialog, UseAdvanceDialog } from "@/components/parties/AdvanceDialogs";
-import { advanceLeft, challanPurposeLabel, creditReasonLabel } from "@/lib/docs";
+import { advanceLeft, challanPurposeLabel, creditReasonLabel, isAccountPayment } from "@/lib/docs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatDate, inr, todayISO } from "@/lib/format";
@@ -85,6 +85,7 @@ function PartyDetailPage() {
   const [payOpen, setPayOpen] = useState(false);
   const [advOpen, setAdvOpen] = useState(false);
   const [useAdvOpen, setUseAdvOpen] = useState(false);
+  const [onBillsOpen, setOnBillsOpen] = useState(false);
   const today = todayISO();
   const summary = useMemo(() => (data.party ? partySummary({ ...data, today }) : null), [data, today]);
 
@@ -134,18 +135,19 @@ function PartyDetailPage() {
             className={cn("-mb-px border-b-2 px-3 py-2.5 text-[13.5px] font-semibold transition-colors", tab === t.key ? "border-clay text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}
           >
             {t.label}
-            {t.key === "documents" ? <span className="num ml-1.5 text-[11.5px] text-muted-foreground">{data.invoices.length + data.orders.length + data.ewbs.length + data.sites.length + data.proformas.length + data.creditNotes.length + data.challans.length + data.advances.filter((a) => (a.source || "receipt") === "receipt").length}</span> : null}
+            {t.key === "documents" ? <span className="num ml-1.5 text-[11.5px] text-muted-foreground">{data.invoices.length + data.orders.length + data.ewbs.length + data.sites.length + data.proformas.length + data.creditNotes.length + data.challans.length + data.advances.filter((a) => a.source !== "credit_note").length}</span> : null}
           </button>
         ))}
       </div>
 
       {tab === "profile" ? <ProfileTab data={data} summary={summary} /> : null}
       {tab === "documents" ? <DocumentsTab data={data} onAdvance={() => setAdvOpen(true)} /> : null}
-      {tab === "ledger" ? <LedgerTab data={data} summary={summary} today={today} onPay={() => setPayOpen(true)} onAdvance={() => setAdvOpen(true)} onUseAdvance={() => setUseAdvOpen(true)} /> : null}
+      {tab === "ledger" ? <LedgerTab data={data} summary={summary} today={today} onPay={() => setPayOpen(true)} onPutOnBills={() => setOnBillsOpen(true)} onUseAdvance={() => setUseAdvOpen(true)} /> : null}
 
       <PartyDialog open={editOpen} onOpenChange={setEditOpen} record={p} onSaved={data.reload} />
-      <PartyPaymentDialog open={payOpen} onOpenChange={setPayOpen} party={p} invoices={data.invoices} onSaved={data.reload} />
+      <PartyPaymentDialog open={payOpen} onOpenChange={setPayOpen} party={p} invoices={data.invoices} balance={summary.balance} onSaved={data.reload} />
       <AdvanceDialog open={advOpen} onOpenChange={setAdvOpen} party={p} onSaved={data.reload} />
+      <UseAdvanceDialog account open={onBillsOpen} onOpenChange={setOnBillsOpen} party={p} advances={data.advances} invoices={data.invoices} onSaved={data.reload} />
       <UseAdvanceDialog open={useAdvOpen} onOpenChange={setUseAdvOpen} party={p} advances={data.advances} invoices={data.invoices} onSaved={data.reload} />
     </>
   );
@@ -158,8 +160,8 @@ function MoneyStrip({ summary, onPay, onLedger, onUseAdvance }) {
   const pct = s.credit_used_pct;
   return (
     <div className="panel mb-6 grid grid-cols-2 gap-px overflow-hidden bg-border p-0 md:grid-cols-4">
-      <Tile label={s.balance < 0 ? "Advance with us" : "Balance due"} tone={s.balance >= 0.5 ? "clay" : undefined} value={inr(Math.abs(s.balance))} hint={s.open_invoices ? `${s.open_invoices} unpaid invoice${s.open_invoices > 1 ? "s" : ""}` : "Nothing unpaid"}>
-        {s.balance >= 0.5 ? <Button size="sm" className="mt-3 gap-1.5" onClick={onPay}><IndianRupee className="h-3.5 w-3.5" /> Record payment</Button> : null}
+      <Tile label={s.balance < 0 ? "Advance with us" : "Balance due"} tone={s.balance >= 0.5 ? "clay" : undefined} value={inr(Math.abs(s.balance))} hint={s.open_invoices ? `${s.open_invoices} unpaid invoice${s.open_invoices > 1 ? "s" : ""}` : "No unpaid bills"}>
+        <Button size="sm" className="mt-3 gap-1.5" onClick={onPay}><IndianRupee className="h-3.5 w-3.5" /> Record payment</Button>
         {s.advance_left >= 0.5 ? (
           <p className="mt-2 text-[12px]">
             <span className="font-semibold text-emerald-700 dark:text-emerald-400">{inr(s.advance_left)} advance unused</span>
@@ -289,6 +291,7 @@ const DOC_TYPES = [
   { key: "invoice", label: "Invoices" },
   { key: "credit", label: "Credit notes" },
   { key: "challan", label: "Challans" },
+  { key: "payment", label: "Payments" },
   { key: "advance", label: "Advances" },
   { key: "ewb", label: "E-way bills" },
   { key: "site", label: "Sites" },
@@ -324,9 +327,15 @@ function DocumentsTab({ data, onAdvance }) {
     data.challans.forEach((d) =>
       out.push({ key: `d-${d.id}`, type: "challan", tag: "Delivery challan", number: d.challan_number, date: d.challan_date, detail: [challanPurposeLabel(d.purpose), d.invoice_number, d.vehicle_number].filter(Boolean).join(" · "), amount: null, status: d.status, link: { to: "/challans/$docId", params: { docId: d.id }, search: { party: partyId } } })
     );
-    data.advances.filter((a) => (a.source || "receipt") === "receipt").forEach((a) => {
+    data.advances.filter((a) => a.source !== "credit_note").forEach((a) => {
       const left = advanceLeft(a);
-      out.push({ key: `a-${a.id}`, type: "advance", tag: "Advance received", number: a.reference || `Advance ${formatDate(a.date)}`, date: a.date, detail: a.status === "cancelled" ? "Cancelled" : left >= 0.5 ? `${inr(left)} not used yet` : "Fully used on invoices", amount: Number(a.amount) || 0, status: a.status === "cancelled" ? "cancelled" : left >= 0.5 ? "open" : "used", link: { to: "/parties/$partyId", params: { partyId }, search: { tab: "ledger" } } });
+      const link = { to: "/parties/$partyId", params: { partyId }, search: { tab: "ledger" } };
+      if (isAccountPayment(a)) {
+        const cancelled = a.status === "cancelled";
+        out.push({ key: `a-${a.id}`, type: "payment", tag: "Payment received", number: a.reference || `Payment ${formatDate(a.date)}`, date: a.date, detail: cancelled ? "Cancelled" : a.notes || "", amount: Number(a.amount) || 0, status: cancelled ? "cancelled" : "received", link });
+        return;
+      }
+      out.push({ key: `a-${a.id}`, type: "advance", tag: "Advance received", number: a.reference || `Advance ${formatDate(a.date)}`, date: a.date, detail: a.status === "cancelled" ? "Cancelled" : left >= 0.5 ? `${inr(left)} not used yet` : "Fully used on invoices", amount: Number(a.amount) || 0, status: a.status === "cancelled" ? "cancelled" : left >= 0.5 ? "open" : "used", link });
     });
     data.ewbs.forEach((e) =>
       out.push({ key: `e-${e.id}`, type: "ewb", tag: "E-way bill", number: e.ewb_number, date: e.generated_date, detail: [e.invoice_number, e.vehicle_number].filter(Boolean).join(" · "), amount: Number(e.goods_value) || null, status: e.valid_until && e.valid_until < today ? "expired" : e.status, link: { to: "/eway-bills" } })
@@ -339,10 +348,10 @@ function DocumentsTab({ data, onAdvance }) {
       .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
   }, [data, type, from, to, partyId, today]);
 
-  const receipts = data.advances.filter((a) => (a.source || "receipt") === "receipt");
+  const receipts = data.advances.filter((a) => a.source !== "credit_note");
   const counts = {
     order: data.orders.length, invoice: data.invoices.length, ewb: data.ewbs.length, site: data.sites.length,
-    proforma: data.proformas.length, credit: data.creditNotes.length, challan: data.challans.length, advance: receipts.length,
+    proforma: data.proformas.length, credit: data.creditNotes.length, challan: data.challans.length, payment: receipts.filter(isAccountPayment).length, advance: receipts.filter((a) => !isAccountPayment(a)).length,
   };
   counts.all = Object.values(counts).reduce((a, b) => a + b, 0);
 
@@ -414,7 +423,7 @@ function fyOf(iso) {
   return { from: `${start}-04-01`, to: `${start + 1}-03-31` };
 }
 
-function LedgerTab({ data, summary, today, onPay, onAdvance, onUseAdvance }) {
+function LedgerTab({ data, summary, today, onPay, onPutOnBills, onUseAdvance }) {
   const p = data.party;
   const fy = fyOf(today);
   const lastFy = fyOf(`${Number(fy.from.slice(0, 4)) - 1}-06-01`);
@@ -428,7 +437,7 @@ function LedgerTab({ data, summary, today, onPay, onAdvance, onUseAdvance }) {
   const [to, setTo] = useState("");
   const active = PRESETS.find((x) => x.from === from && x.to === to)?.key;
   const ledger = useMemo(() => partyLedger({ ...data, from, to }), [data, from, to]);
-  const aging = useMemo(() => agingBuckets(data.invoices, today), [data.invoices, today]);
+  const aging = useMemo(() => agingBuckets(summary.dues, today), [summary, today]);
   const anyAging = AGE_BUCKETS.some((b) => aging[b.key] >= 0.5);
   const phone = String(p.phone || "").replace(/\D/g, "");
 
@@ -464,10 +473,10 @@ function LedgerTab({ data, summary, today, onPay, onAdvance, onUseAdvance }) {
           <Button variant="outline" size="sm" className="gap-1.5" onClick={() => exportStatementPdf(p, ledger, { from, to, aging, agingLabels: AGE_BUCKETS })}><FileDown className="h-4 w-4" /> PDF</Button>
           <Button variant="outline" size="sm" className="gap-1.5" onClick={() => exportStatementCsv(p, ledger, { from, to })}><FileSpreadsheet className="h-4 w-4" /> Excel</Button>
           {phone && summary.balance >= 0.5 ? (
-            <Button asChild variant="outline" size="sm" className="gap-1.5"><a href={waLink(phone, reminderText(p, summary, data.invoices))} target="_blank" rel="noreferrer"><MessageCircle className="h-4 w-4" /> Remind</a></Button>
+            <Button asChild variant="outline" size="sm" className="gap-1.5"><a href={waLink(phone, reminderText(p, summary))} target="_blank" rel="noreferrer"><MessageCircle className="h-4 w-4" /> Remind</a></Button>
           ) : null}
           {p.email && summary.balance >= 0.5 ? (
-            <Button asChild variant="outline" size="sm" className="gap-1.5"><a href={`mailto:${p.email}?subject=${encodeURIComponent(`Statement of account: ${p.name}`)}&body=${encodeURIComponent(reminderText(p, summary, data.invoices))}`}><Mail className="h-4 w-4" /> Email</a></Button>
+            <Button asChild variant="outline" size="sm" className="gap-1.5"><a href={`mailto:${p.email}?subject=${encodeURIComponent(`Statement of account: ${p.name}`)}&body=${encodeURIComponent(reminderText(p, summary))}`}><Mail className="h-4 w-4" /> Email</a></Button>
           ) : null}
         </div>
       </div>
@@ -478,8 +487,8 @@ function LedgerTab({ data, summary, today, onPay, onAdvance, onUseAdvance }) {
         action={
           <div className="flex flex-wrap gap-2">
             {summary.advance_left >= 0.5 && summary.open_invoices ? <Button size="sm" variant="outline" className="gap-1.5" onClick={onUseAdvance}><Wallet className="h-3.5 w-3.5" /> Use {inr(summary.advance_left)} advance</Button> : null}
-            <Button size="sm" variant="outline" className="gap-1.5" onClick={onAdvance}><Wallet className="h-3.5 w-3.5" /> Advance</Button>
-            {summary.balance >= 0.5 ? <Button size="sm" className="gap-1.5" onClick={onPay}><IndianRupee className="h-3.5 w-3.5" /> Record payment</Button> : null}
+            {summary.account_left >= 0.5 && summary.open_invoices ? <Button size="sm" variant="outline" className="gap-1.5" onClick={onPutOnBills}><FileText className="h-3.5 w-3.5" /> Put payments on bills</Button> : null}
+            <Button size="sm" className="gap-1.5" onClick={onPay}><IndianRupee className="h-3.5 w-3.5" /> Record payment</Button>
           </div>
         }
       >

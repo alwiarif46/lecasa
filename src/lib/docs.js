@@ -64,12 +64,18 @@ export function splitCredit(invoice, amount) {
 /* ---------- Advances ---------- */
 
 export const advanceLeft = (a) => (a.status === "cancelled" ? 0 : r2(n(a.amount) - n(a.applied_amount)));
-export const advanceTotalLeft = (advances = []) => r2(advances.reduce((s, a) => s + advanceLeft(a), 0));
+/**
+ * A payment on the party's account (source "account") is kept in the same register as advances, but it
+ * settles the running balance. It is never offered as an unused advance, and goes on a bill only when someone picks the bill.
+ */
+export const isAccountPayment = (a) => a.source === "account";
+export const advanceTotalLeft = (advances = []) => r2(advances.filter((a) => !isAccountPayment(a)).reduce((s, a) => s + advanceLeft(a), 0));
+export const accountTotalLeft = (advances = []) => r2(advances.filter(isAccountPayment).reduce((s, a) => s + advanceLeft(a), 0));
 
-/** Use open advances (oldest first) against open invoices (oldest first). */
-export function planAdvanceUse(advances = [], invoices = []) {
-  const pool = advances.filter((a) => advanceLeft(a) >= 0.5).sort((a, b) => String(a.date).localeCompare(String(b.date))).map((a) => ({ a, left: advanceLeft(a) }));
-  const open = invoices.filter((i) => i.status !== "cancelled" && invoiceBalance(i) >= 0.5).sort((a, b) => String(a.invoice_date).localeCompare(String(b.invoice_date))).map((i) => ({ i, left: invoiceBalance(i) }));
+/** Use open advances (oldest first) against open invoices (oldest first). account true uses payments on account instead; ids limits it to those invoices. */
+export function planAdvanceUse(advances = [], invoices = [], { account = false, ids = null } = {}) {
+  const pool = advances.filter((a) => isAccountPayment(a) === account && advanceLeft(a) >= 0.5).sort((a, b) => String(a.date).localeCompare(String(b.date))).map((a) => ({ a, left: advanceLeft(a) }));
+  const open = invoices.filter((i) => i.status !== "cancelled" && invoiceBalance(i) >= 0.5 && (!ids || ids.includes(i.id))).sort((a, b) => String(a.invoice_date).localeCompare(String(b.invoice_date))).map((i) => ({ i, left: invoiceBalance(i) }));
   const moves = [];
   for (const inv of open) {
     for (const p of pool) {

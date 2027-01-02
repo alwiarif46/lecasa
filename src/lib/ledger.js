@@ -1,7 +1,7 @@
 // Party ledger: one running account per party, built from invoices, payments and settlement discounts.
 // Payments are matched by invoice id (not party name), so renaming a party keeps its history.
 import { invoiceBalance } from "./invoice.js";
-import { advanceTotalLeft } from "./docs.js";
+import { accountTotalLeft, advanceTotalLeft, isAccountPayment } from "./docs.js";
 
 const n = (v) => Number(v) || 0;
 const r2 = (v) => Math.round(n(v) * 100) / 100;
@@ -22,14 +22,14 @@ export function daysBetween(a, b) {
 // Money that moved: payments made from an advance are not new money (the advance was counted
 // when it came in), and an advance created from a credit note is already in the credit note row.
 const realPayment = (p) => !p.advance_id;
-const receiptAdvance = (a) => a.status !== "cancelled" && (a.source || "receipt") === "receipt";
+const receiptAdvance = (a) => a.status !== "cancelled" && ["receipt", "account"].includes(a.source || "receipt");
 
 export function ledgerEntries({ invoices = [], payments = [], discounts = [], advances = [], creditNotes = [] }) {
   const live = invoices.filter((i) => i.status !== "cancelled");
   const ids = new Set(live.map((i) => i.id));
   const rows = [];
   advances.filter(receiptAdvance).forEach((a) =>
-    rows.push({ key: `adv-${a.id}`, date: day(a.date), kind: "advance", label: `Advance received${a.mode ? ` · ${a.mode.toUpperCase()}` : ""}`, ref: a.reference || "", note: a.notes || "", debit: 0, credit: n(a.amount) })
+    rows.push({ key: `adv-${a.id}`, date: day(a.date), kind: isAccountPayment(a) ? "payment" : "advance", label: `${isAccountPayment(a) ? "Payment" : "Advance received"}${a.mode ? ` · ${a.mode.toUpperCase()}` : ""}`, ref: a.reference || "", note: a.notes || "", debit: 0, credit: n(a.amount) })
   );
   creditNotes.filter((c) => c.status !== "cancelled").forEach((c) =>
     rows.push({ key: `cn-${c.id}`, date: day(c.date), kind: "credit", label: "Credit note", ref: c.note_number, credit_note_id: c.id, note: c.invoice_number ? `against ${c.invoice_number}` : "", debit: 0, credit: n(c.total) })
@@ -74,6 +74,23 @@ export function partyLedger({ party = {}, invoices = [], payments = [], discount
   return { opening: r2(opening), rows, debit, credit, closing: r2(opening + debit - credit) };
 }
 
+/**
+ * What is really owed on each open invoice, oldest first. Money paid on the account clears the opening
+ * balance first, then the oldest invoices, so a party that has paid up is not shown as overdue.
+ */
+export function duesAfterAccount({ party = {}, invoices = [], advances = [] }) {
+  let cover = Math.max(0, r2(accountTotalLeft(advances) - Math.max(0, n(party.opening_balance))));
+  return invoices
+    .filter((i) => i.status !== "cancelled" && invoiceBalance(i) >= 0.5)
+    .sort((a, b) => day(a.invoice_date).localeCompare(day(b.invoice_date)))
+    .map((invoice) => {
+      const take = Math.min(cover, invoiceBalance(invoice));
+      cover = r2(cover - take);
+      return { invoice, due: r2(invoiceBalance(invoice) - take) };
+    })
+    .filter((x) => x.due >= 0.5);
+}
+
 /** Lifetime figures for the party header and the parties list. */
 export function partySummary({ party = {}, invoices = [], payments = [], discounts = [], advances = [], creditNotes = [], today = "" }) {
   const live = invoices.filter((i) => i.status !== "cancelled");
@@ -88,7 +105,8 @@ export function partySummary({ party = {}, invoices = [], payments = [], discoun
   );
   const balance = r2(n(party.opening_balance) + billed - received - discounted - credited);
   const open = live.filter((i) => invoiceBalance(i) >= 0.5);
-  const overdue = open.filter((i) => today && i.due_date && day(i.due_date) < today);
+  const dues = duesAfterAccount({ party, invoices, advances });
+  const overdue = dues.filter(({ invoice: i }) => today && i.due_date && day(i.due_date) < today);
   const lastPayment = [...payments.filter((p) => ids.has(p.invoice_id) && realPayment(p)), ...advances.filter(receiptAdvance)].reduce((m, p) => (day(p.date) > m ? day(p.date) : m), "");
   const limit = n(party.credit_limit);
   return {
@@ -100,7 +118,9 @@ export function partySummary({ party = {}, invoices = [], payments = [], discoun
     advance_left: advanceTotalLeft(advances),
     open_invoices: open.length,
     overdue_count: overdue.length,
-    overdue_amount: r2(overdue.reduce((s, i) => s + invoiceBalance(i), 0)),
+    overdue_amount: r2(overdue.reduce((s, x) => s + x.due, 0)),
+    account_left: accountTotalLeft(advances),
+    dues,
     last_payment: lastPayment,
     credit_limit: limit,
     credit_used_pct: limit > 0 ? Math.round((Math.max(0, balance) / limit) * 100) : null,
@@ -116,18 +136,14 @@ export const AGE_BUCKETS = [
   { key: "d90p", label: "Over 90 days" },
 ];
 
-/** How old the unpaid money is, by days past each invoice's due date (invoice date if none). */
-export function agingBuckets(invoices = [], today) {
+/** How old the unpaid money is, by days past each invoice's due date (invoice date if none). Takes the dues from partySummary. */
+export function agingBuckets(dues = [], today) {
   const out = { current: 0, d30: 0, d60: 0, d90: 0, d90p: 0 };
-  invoices
-    .filter((i) => i.status !== "cancelled")
-    .forEach((i) => {
-      const due = invoiceBalance(i);
-      if (due < 0.5) return;
-      const late = daysBetween(i.due_date || i.invoice_date, today);
-      const k = late <= 0 ? "current" : late <= 30 ? "d30" : late <= 60 ? "d60" : late <= 90 ? "d90" : "d90p";
-      out[k] = r2(out[k] + due);
-    });
+  dues.forEach(({ invoice: i, due }) => {
+    const late = daysBetween(i.due_date || i.invoice_date, today);
+    const k = late <= 0 ? "current" : late <= 30 ? "d30" : late <= 60 ? "d60" : late <= 90 ? "d90" : "d90p";
+    out[k] = r2(out[k] + due);
+  });
   return out;
 }
 

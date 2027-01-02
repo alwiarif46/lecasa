@@ -2,7 +2,6 @@
 import { jsPDF } from "jspdf";
 import { formatDate, inr } from "@/lib/format";
 import { downloadCsv, safeFilePart } from "@/lib/csv";
-import { invoiceBalance } from "@/lib/invoice";
 import logoPng from "@/assets/logo-pdf.png?inline";
 
 /** LeCasa logo at the top left of a PDF page; returns the height used. */
@@ -165,8 +164,8 @@ export function exportStatementPdf(party, ledger, { from, to, aging, agingLabels
 }
 
 /** A short, polite reminder listing what is open. */
-export function reminderText(party, summary, invoices) {
-  const open = invoices.filter((i) => i.status !== "cancelled" && invoiceBalance(i) >= 0.5);
+export function reminderText(party, summary) {
+  const open = summary.dues;
   const lines = [
     `Namaste ${party.contact_person || party.name},`,
     "",
@@ -174,7 +173,7 @@ export function reminderText(party, summary, invoices) {
   ];
   if (open.length) {
     lines.push("", "Open invoices:");
-    open.slice(0, 8).forEach((i) => lines.push(`• ${i.invoice_number} of ${formatDate(i.invoice_date)}: ${inr(invoiceBalance(i))}`));
+    open.slice(0, 8).forEach(({ invoice: i, due }) => lines.push(`• ${i.invoice_number} of ${formatDate(i.invoice_date)}: ${inr(due)}`));
     if (open.length > 8) lines.push(`• and ${open.length - 8} more`);
   }
   lines.push("", "Please let us know when we can expect the payment. Thank you.");

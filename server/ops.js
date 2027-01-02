@@ -133,8 +133,8 @@ export async function partyStatement(ref, { from, to } = {}) {
   const s = partySummary({ ...m, today });
   const l = partyLedger({ ...m, from, to });
   return {
-    party, billed: s.billed, paid: s.received, settled_discount: s.discounted, credit_notes: s.credited, advance_unused: s.advance_left, opening_balance: n(party.opening_balance), balance: s.balance,
-    overdue: s.overdue_amount, aging: agingBuckets(m.invoices, today), over_credit_limit: s.over_limit,
+    party, billed: s.billed, paid: s.received, settled_discount: s.discounted, credit_notes: s.credited, advance_unused: s.advance_left, payments_on_account: r2(m.advances.filter((a) => a.source === "account" && a.status !== "cancelled").reduce((t, a) => t + n(a.amount), 0)), opening_balance: n(party.opening_balance), balance: s.balance,
+    overdue: s.overdue_amount, aging: agingBuckets(s.dues, today), over_credit_limit: s.over_limit,
     invoices: m.invoices.filter((i) => i.status !== "cancelled").map(invSummary),
     ledger: { from: from || "start", to: to || "today", brought_forward: l.opening, rows: l.rows.map(({ date, label, ref: r, debit, credit, balance }) => ({ date, label, ref: r, debit, credit, balance })), closing: l.closing },
     payments: m.payments,
@@ -147,17 +147,19 @@ export async function recordAdvance({ party, amount, date, mode = "bank", refere
   return E.Advance.create({ party_id: p.id, party_name: p.name, amount: r2(amount), applied_amount: 0, date: dateOk(date), mode, reference, notes, source: "receipt", status: "active" });
 }
 
-export async function useAdvance({ party, dry_run = false }) {
+export async function useAdvance({ party, from_account = false, invoices: only, dry_run = false }) {
   const p = await resolve("Party", party, { label: "party" });
   const m = await partyMoney(p);
-  const moves = planAdvanceUse(m.advances, m.invoices);
+  if (from_account && !only?.length) fail("Name the invoices to put the account payments on.");
+  const ids = only?.length ? (await Promise.all(only.map(findInvoice))).map((i) => (i.party_id && i.party_id !== p.id ? fail(`${i.invoice_number} belongs to ${i.party_name}`) : i.id)) : null;
+  const moves = planAdvanceUse(m.advances, m.invoices, { account: from_account, ids });
   const plan = moves.map((x) => ({ invoice: x.invoice.invoice_number, amount: x.amount, advance_date: x.advance.date }));
-  if (dry_run || !moves.length) return { dry_run: !!dry_run, plan, total: r2(moves.reduce((t, x) => t + x.amount, 0)), note: moves.length ? undefined : "No unused advance or no unpaid invoice." };
+  if (dry_run || !moves.length) return { dry_run: !!dry_run, plan, total: r2(moves.reduce((t, x) => t + x.amount, 0)), note: moves.length ? undefined : from_account ? "No payment on the account is free, or the invoices are already paid." : "No unused advance or no unpaid invoice." };
   for (const x of moves) {
     const [adv, inv] = await Promise.all([E.Advance.get(x.advance.id), E.Invoice.get(x.invoice.id)]);
     const amt = r2(Math.min(x.amount, advanceLeft(adv), invoiceBalance(inv)));
     if (amt < 0.5) continue;
-    await E.Payment.create({ invoice_id: inv.id, invoice_number: inv.invoice_number, party_name: inv.party_name, amount: amt, date: todayISO(), mode: "advance", advance_id: adv.id, reference: adv.reference || "", notes: `From advance of ${adv.date}` });
+    await E.Payment.create({ invoice_id: inv.id, invoice_number: inv.invoice_number, party_name: inv.party_name, amount: amt, date: todayISO(), mode: from_account ? "account" : "advance", advance_id: adv.id, reference: adv.reference || "", notes: `From ${from_account ? "payment" : "advance"} of ${adv.date}` });
     await E.Advance.update(adv.id, { applied_amount: r2(n(adv.applied_amount) + amt) });
     const paid = n(inv.paid_amount) + amt;
     await E.Invoice.update(inv.id, { paid_amount: paid, status: paymentStatus(inv, paid) });
@@ -1252,36 +1254,50 @@ export async function payCommission({ commission, referrer, invoice, amount, dat
 
 /* ---------- Party payment, proformas, credit notes, challans ---------- */
 
-/** One receipt from a party split over its unpaid invoices, oldest first (or only those named). The extra can be kept as advance. */
-export async function recordPartyPayment({ party, amount, date, mode = "bank", reference = "", notes = "", invoices: only, keep_extra_as_advance = true, dry_run = false }) {
+/** One receipt from a party. It goes against the running balance, or first on the invoices named; whatever they do not take stays on the account. */
+export async function recordPartyPayment({ party, amount, date, mode = "bank", reference = "", notes = "", invoices: only, dry_run = false }) {
   const p = await resolve("Party", party, { label: "party" });
   const v = r2(amount);
   if (v <= 0) fail("Amount must be above zero");
-  const m = await partyMoney(p);
-  let ids = null;
-  if (only?.length) ids = (await Promise.all(only.map(findInvoice))).map((i) => (i.party_id && i.party_id !== p.id ? fail(`${i.invoice_number} belongs to ${i.party_name}`) : i.id));
-  const { parts, unplaced } = allocatePayment(m.invoices, v, ids);
-  const extra = unplaced >= 0.5 && keep_extra_as_advance && !ids ? unplaced : 0;
-  if (unplaced >= 0.5 && !extra) fail(ids ? `${unplaced} is more than the named invoices owe` : `${unplaced} is more than ${p.name} owes. Pass keep_extra_as_advance true to keep it as an advance.`);
-  const plan = { to_invoices: parts.map((x) => ({ invoice: x.invoice.invoice_number, amount: x.amount })), kept_as_advance: extra };
-  if (dry_run) return { dry_run: true, ...plan };
   const d = dateOk(date);
+  const m = await partyMoney(p);
+  const ids = (await Promise.all((only || []).map(findInvoice))).map((i) => (i.party_id && i.party_id !== p.id ? fail(`${i.invoice_number} belongs to ${i.party_name}`) : i.id));
+  const { parts } = allocatePayment(m.invoices, v, ids);
+  const balance = partySummary({ ...m, today: todayISO() }).balance;
+  if (dry_run) {
+    const placed = r2(parts.reduce((t, x) => t + x.amount, 0));
+    return { dry_run: true, to_invoices: parts.map((x) => ({ invoice: x.invoice.invoice_number, amount: x.amount })), on_account: r2(v - placed), balance_now: balance, balance_after: r2(balance - v) };
+  }
+  let left = v;
+  const done = [];
   for (const x of parts) {
     const inv = await E.Invoice.get(x.invoice.id);
     const amt = r2(Math.min(x.amount, invoiceBalance(inv)));
     if (amt < 0.5) continue;
-    await E.Payment.create({ invoice_id: inv.id, invoice_number: inv.invoice_number, party_name: inv.party_name, amount: amt, date: d, mode, reference, notes: [notes, parts.length > 1 ? `Part of ${v} received from ${p.name}` : ""].filter(Boolean).join(" · ") });
+    await E.Payment.create({ invoice_id: inv.id, invoice_number: inv.invoice_number, party_name: inv.party_name, amount: amt, date: d, mode, reference, notes: [notes, amt < v ? `Part of ${v} received from ${p.name}` : ""].filter(Boolean).join(" · ") });
     const paid = n(inv.paid_amount) + amt;
     await E.Invoice.update(inv.id, { paid_amount: paid, status: paymentStatus(inv, paid) });
+    done.push({ invoice: inv.invoice_number, amount: amt });
+    left = r2(left - amt);
   }
-  if (extra) await E.Advance.create({ party_id: p.id, party_name: p.name, amount: extra, applied_amount: 0, date: d, mode, reference, notes: [notes, `Extra from a payment of ${v}`].filter(Boolean).join(" · "), source: "receipt", status: "active" });
-  return { ...plan, balance_now: partySummary({ ...(await partyMoney(p)), today: todayISO() }).balance };
+  if (left > 0) await E.Advance.create({ party_id: p.id, party_name: p.name, amount: left, applied_amount: 0, date: d, mode, reference, notes: [notes, done.length ? `Part of ${v} received` : ""].filter(Boolean).join(" · "), source: "account", status: "active" });
+  return { to_invoices: done, on_account: left, balance_now: partySummary({ ...(await partyMoney(p)), today: todayISO() }).balance };
+}
+
+/** Advances that were really payments against the balance: move them to the account. The balance does not change. */
+export async function moveAdvancesToAccount({ party, advances: only, dry_run = false }) {
+  const p = await resolve("Party", party, { label: "party" });
+  const rows = (await E.Advance.filter({ party_id: p.id }, { ...ALL, sort: "date" })).filter((a) => a.status !== "cancelled" && (a.source || "receipt") === "receipt" && (!only?.length || only.includes(a.id)));
+  const missing = (only || []).filter((id) => !rows.some((a) => a.id === id));
+  if (missing.length) fail(`Not an open advance of ${p.name}: ${missing.join(", ")}`);
+  if (!dry_run) for (const a of rows) await E.Advance.update(a.id, { source: "account" });
+  return { dry_run: !!dry_run, moved: rows.map((a) => ({ id: a.id, date: a.date, amount: n(a.amount), reference: a.reference })), total: r2(rows.reduce((t, a) => t + n(a.amount), 0)), balance_now: partySummary({ ...(await partyMoney(p)), today: todayISO() }).balance };
 }
 
 export async function cancelAdvance({ advance }) {
   const a = await E.Advance.get(advance);
   if (a.status === "cancelled") return { already: true };
-  if ((a.source || "receipt") !== "receipt") fail("This advance came from a credit note. Cancel the credit note instead.");
+  if (a.source === "credit_note") fail("This advance came from a credit note. Cancel the credit note instead.");
   if (n(a.applied_amount) >= 0.5) fail(`${n(a.applied_amount)} of it is already used on invoices. Remove those payments first (remove_invoice_payment).`);
   return E.Advance.update(a.id, { status: "cancelled" });
 }
