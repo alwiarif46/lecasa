@@ -49,8 +49,8 @@ export default function LoginScreen() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-card px-[max(5vw,16px)] py-10 text-foreground">
-      <div className="mx-auto w-full max-w-sm flex-1">
+    <div className="flex min-h-screen flex-col bg-background px-[max(5vw,16px)] py-10 text-foreground">
+      <div className="panel mx-auto w-full max-w-md p-6 sm:p-8">
         <Logo className="h-28" />
         <p className="mt-2 text-[12px] text-muted-foreground">UPVC doors and windows</p>
 

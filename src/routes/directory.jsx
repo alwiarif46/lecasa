@@ -127,7 +127,7 @@ function PartiesPage() {
           }
         />
         <div className="flex w-full items-center gap-2 sm:ml-auto sm:w-auto">
-          <select aria-label="Sort parties" value={sort} onChange={(e) => setSort(e.target.value)} className="h-10 rounded-md border border-input bg-background px-2 text-[13px]">
+          <select aria-label="Sort parties" value={sort} onChange={(e) => setSort(e.target.value)} className="h-10 rounded-md border border-input bg-card px-2 text-[13px]">
             {SORTS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
           </select>
           <SearchField value={list.search} onChange={list.setSearch} placeholder="Search parties" />

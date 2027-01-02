@@ -5,11 +5,12 @@
 /* White theme for everyone, whatever the device is set to. */
 :root {
   color-scheme: light;
-  --background: 0 0% 100%;
+  --background: 214 32% 96.5%;
   --foreground: 220 20% 10%;
   --card: 0 0% 100%;
   --popover: 0 0% 100%;
-  --muted: 220 14% 96%;
+  --muted: 214 26% 94%;
+  --dialog: 214 30% 97.5%;
   --muted-foreground: 220 8% 42%;
   --border: 220 13% 89%;
   --input: 220 12% 84%;
@@ -24,6 +25,13 @@
   --chart-1: 18 62% 46%;
 }
 
+/* Different whites: the page behind is an off-white that changes with the part of the app
+   (set as data-tone on <html>), cards are pure white, and pop-ups sit between the two. */
+:root[data-tone="sites"] { --background: 150 22% 95.5%; --muted: 150 16% 93%; --dialog: 150 22% 97%; }
+:root[data-tone="costs"] { --background: 38 44% 95.5%; --muted: 38 30% 92.5%; --dialog: 38 42% 97%; }
+:root[data-tone="people"] { --background: 262 32% 96.8%; --muted: 262 22% 94.5%; --dialog: 262 30% 98%; }
+:root[data-tone="settings"] { --background: 0 0% 95.5%; --muted: 0 0% 93%; --dialog: 0 0% 97.2%; }
+
 * { border-color: hsl(var(--border)); min-width: 0; }
 html, body { background: hsl(var(--background)); color: hsl(var(--foreground)); overflow-x: clip; }
 body { font-family: Manrope, system-ui, sans-serif; font-size: 15px; -webkit-font-smoothing: antialiased; }
@@ -31,9 +39,9 @@ input, select, textarea { font-size: 16px; }
 @media (min-width: 640px) { input, select, textarea { font-size: 14px; } }
 
 @layer components {
-  .panel { @apply rounded-xl border border-border bg-card; }
+  .panel { @apply rounded-xl border border-border bg-card shadow-[0_1px_2px_rgb(20_24_34/0.05)]; }
   .eyebrow { @apply text-[11px] font-semibold text-muted-foreground; }
   .num { font-variant-numeric: tabular-nums; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
-@media print { [data-sonner-toaster] { display: none !important; } }
+@media print { html, body { background: #fff !important; } .panel { box-shadow: none; } [data-sonner-toaster] { display: none !important; } }

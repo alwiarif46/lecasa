@@ -16,6 +16,7 @@ export default {
         foreground: c("foreground"),
         card: c("card"),
         popover: c("popover"),
+        dialog: c("dialog"),
         muted: { DEFAULT: c("muted"), foreground: c("muted-foreground") },
         border: c("border"),
         input: c("input"),

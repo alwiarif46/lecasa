@@ -10,7 +10,7 @@ export const AlertDialogContent = React.forwardRef(({ className, ...props }, ref
     <A.Content
       ref={ref}
       className={cn(
-        "fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-32px)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-border bg-card p-6 shadow-xl",
+        "fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-32px)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-border bg-dialog p-6 shadow-2xl",
         className
       )}
       {...props}
@@ -19,7 +19,7 @@ export const AlertDialogContent = React.forwardRef(({ className, ...props }, ref
 ));
 AlertDialogContent.displayName = "AlertDialogContent";
 
-export const AlertDialogHeader = ({ className, ...props }) => <div className={cn("space-y-2", className)} {...props} />;
+export const AlertDialogHeader = ({ className, ...props }) => <div className={cn("-mx-6 -mt-6 space-y-2 rounded-t-xl border-b border-border bg-card px-6 py-5", className)} {...props} />;
 export const AlertDialogFooter = ({ className, ...props }) => (
   <div className={cn("flex flex-col-reverse gap-2 sm:flex-row sm:justify-end", className)} {...props} />
 );

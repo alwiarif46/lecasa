@@ -11,7 +11,7 @@ export const DialogContent = React.forwardRef(({ className, children, ...props }
     <D.Content
       ref={ref}
       className={cn(
-        "fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-32px)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-border bg-card p-6 shadow-xl",
+        "fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-32px)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-border bg-dialog p-6 shadow-2xl",
         className
       )}
       {...props}
@@ -25,7 +25,7 @@ export const DialogContent = React.forwardRef(({ className, children, ...props }
 ));
 DialogContent.displayName = "DialogContent";
 
-export const DialogHeader = ({ className, ...props }) => <div className={cn("space-y-1.5 pr-6", className)} {...props} />;
+export const DialogHeader = ({ className, ...props }) => <div className={cn("-mx-6 -mt-6 space-y-1.5 rounded-t-xl border-b border-border bg-card py-5 pl-6 pr-12", className)} {...props} />;
 export const DialogFooter = ({ className, ...props }) => (
   <div className={cn("flex flex-col-reverse gap-2 sm:flex-row sm:justify-end", className)} {...props} />
 );

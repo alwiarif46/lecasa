@@ -17,6 +17,7 @@ import { Logo } from "@/components/brand/Logo";
 const GROUPS = [
   {
     title: "Sales",
+    tone: "sales",
     items: [
       { label: "Overview", to: "/", icon: LayoutDashboard, exact: true },
       { label: "Parties", to: "/parties", icon: Users },
@@ -33,6 +34,7 @@ const GROUPS = [
   },
   {
     title: "Sites",
+    tone: "sites",
     items: [
       { label: "My day", to: "/checkin", icon: LogIn },
       { label: "Report on site", to: "/report", icon: ClipboardPen },
@@ -43,17 +45,21 @@ const GROUPS = [
       { label: "Contractors", to: "/contractors", icon: Hammer },
     ],
   },
-  { title: "Costs", items: [{ label: "Expenses", to: "/expenses", icon: Receipt }, { label: "Payments", to: "/payments", icon: Banknote }] },
+  { title: "Costs", tone: "costs", items: [{ label: "Expenses", to: "/expenses", icon: Receipt }, { label: "Payments", to: "/payments", icon: Banknote }] },
   {
     title: "People",
+    tone: "people",
     items: [
       { label: "Staff", to: "/staff", icon: HardHat },
       { label: "Attendance", to: "/attendance", icon: CalendarCheck },
       { label: "Payroll", to: "/payroll", icon: Wallet },
     ],
   },
-  { title: "Settings", items: [{ label: "Company details", to: "/company", icon: Building2 }, { label: "Users and logins", to: "/users", icon: KeyRound }] },
+  { title: "Settings", tone: "settings", items: [{ label: "Company details", to: "/company", icon: Building2 }, { label: "Users and logins", to: "/users", icon: KeyRound }] },
 ];
+
+/** Which off-white the page uses: one per menu group. Detail pages follow their list page. */
+const toneFor = (pathname) => GROUPS.find((g) => g.items.some((i) => (i.exact ? pathname === i.to : pathname === i.to || pathname.startsWith(`${i.to}/`))))?.tone || "sales";
 
 function Wordmark() {
   const { user } = useAuth();
@@ -148,7 +154,13 @@ export default function AppShell() {
     if (isOwner) loadCompany().catch(() => {});
   }, [isOwner]);
 
-  if (!ready) return <div className="min-h-screen bg-card" />;
+  // On <html>, so pop-ups (drawn outside the page) get the same shade.
+  const tone = user ? toneFor(pathname) : "sales";
+  useEffect(() => {
+    document.documentElement.dataset.tone = tone;
+  }, [tone]);
+
+  if (!ready) return <div className="min-h-screen bg-background" />;
   if (!user) return <LoginScreen />;
   if (!canAccess(user.role, pathname)) return <Navigate to={homeFor(user.role)} replace />;
 
@@ -162,7 +174,7 @@ export default function AppShell() {
         <Footer />
       </aside>
       <div className="print:pl-0 lg:pl-[248px]">
-        <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-border bg-background/90 px-4 pt-[env(safe-area-inset-top,0px)] backdrop-blur-md print:hidden lg:hidden">
+        <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-border bg-card/95 px-4 pt-[env(safe-area-inset-top,0px)] backdrop-blur-md print:hidden lg:hidden">
           <Sheet open={open} onOpenChange={setOpen}>
             <SheetTrigger asChild>
               <Button variant="ghost" size="icon" className="-ml-1" aria-label="Open menu">
