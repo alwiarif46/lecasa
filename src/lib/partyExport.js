@@ -2,17 +2,17 @@
 import { jsPDF } from "jspdf";
 import { formatDate, inr } from "@/lib/format";
 import { downloadCsv, safeFilePart } from "@/lib/csv";
-import logoPng from "@/assets/logo-pdf.png?inline";
+import logoPng from "@/assets/logo.png?inline";
 
-/** LeCasa logo at the top left of a PDF page; returns the height used. */
-export function pdfLogo(doc, x, y, width = 46) {
-  const h = width / 3.127;
+/** Lé-Casa logo at the top left of a PDF page; returns the height used. */
+export function pdfLogo(doc, x, y, width = 20) {
+  const h = width / (914 / 788);
   try {
     doc.addImage(logoPng, "PNG", x, y, width, h);
   } catch {
     doc.setFont("helvetica", "bold");
     doc.setFontSize(14);
-    doc.text("LECASA", x, y + 6);
+    doc.text("Le-Casa", x, y + 6);
   }
   return h;
 }

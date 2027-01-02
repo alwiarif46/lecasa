@@ -11,7 +11,7 @@ import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/s
 import LoginScreen from "@/components/auth/LoginScreen";
 import useAuth from "@/hooks/useAuth";
 import { canAccess, homeFor, roleLabel } from "@/lib/auth";
-import { LogoTile, LogoWord } from "@/components/brand/Logo";
+import { Logo } from "@/components/brand/Logo";
 
 const GROUPS = [
   {
@@ -57,12 +57,9 @@ const GROUPS = [
 function Wordmark() {
   const { user } = useAuth();
   return (
-    <Link to={homeFor(user?.role)} className="flex items-center gap-3">
-      <LogoTile className="h-10 w-10" />
-      <span className="leading-none">
-        <LogoWord className="block text-[17px] text-foreground" />
-        <span className="mt-1 block text-[11px] text-muted-foreground">UPVC doors and windows</span>
-      </span>
+    <Link to={homeFor(user?.role)} className="inline-block">
+      <Logo className="h-20" />
+      <span className="mt-1.5 block text-[11px] text-muted-foreground">UPVC doors and windows</span>
     </Link>
   );
 }
@@ -176,7 +173,7 @@ export default function AppShell() {
               <Footer />
             </SheetContent>
           </Sheet>
-          <span className="flex items-center gap-2"><LogoTile className="h-7 w-7" /><LogoWord className="text-[15px]" /></span>
+          <Logo className="h-10" />
         </header>
         <main className="mx-auto w-full max-w-[1440px] py-7 pl-[max(16px,env(safe-area-inset-left,0px))] pr-[max(16px,env(safe-area-inset-right,0px))] sm:px-6 lg:px-10 lg:py-10 print:max-w-none print:p-0">
           <Outlet />

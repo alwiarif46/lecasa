@@ -8,7 +8,7 @@ import { IS_REMOTE, call } from "@/api/remote";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { normalizePhone, roleLabel } from "@/lib/auth";
-import { LogoTile, LogoWord } from "@/components/brand/Logo";
+import { Logo } from "@/components/brand/Logo";
 
 export default function LoginScreen() {
   const { login, setupOwner } = useAuth();
@@ -51,13 +51,8 @@ export default function LoginScreen() {
   return (
     <div className="flex min-h-screen flex-col bg-card px-[max(5vw,16px)] py-10 text-foreground">
       <div className="mx-auto w-full max-w-sm flex-1">
-        <div className="flex items-center gap-3">
-          <LogoTile className="h-14 w-14" />
-          <div>
-            <LogoWord className="block text-[22px] leading-none" />
-            <p className="mt-1 text-[12px] text-muted-foreground">UPVC doors and windows</p>
-          </div>
-        </div>
+        <Logo className="h-28" />
+        <p className="mt-2 text-[12px] text-muted-foreground">UPVC doors and windows</p>
 
         <h1 className="mt-12 font-display text-[34px] leading-[1.05]">{setup ? "Set up the owner" : "Log in"}</h1>
         <p className="mt-2 text-[14px] text-foreground/80">{setup ? "First time here. Create your own owner login, then add your team under Users and logins." : "Use the mobile number and PIN the office gave you."}</p>
