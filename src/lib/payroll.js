@@ -75,9 +75,11 @@ export function buildMonthlyLedger(staff, attendance = [], payroll = [], payment
       // Earnings added on their own count whether or not they are paid. A payment of the same kind for the
       // same month settles them first, and only the part beyond them is a new earning.
       const added = (type) => earnings.filter((e) => monthOf(e.month || e.date) === month && (e.type || "other") === type).reduce((total, e) => total + (Number(e.amount) || 0), 0);
+      const fromPayments = {};
       const extraEarned = ["bonus", "reimbursement", "other", "overtime"].reduce((total, type) => {
         const known = added(type);
-        return total + known + Math.max(0, sum(type) - known - (type === "overtime" ? sheetOvertime : 0));
+        fromPayments[type] = Math.max(0, sum(type) - known - (type === "overtime" ? sheetOvertime : 0));
+        return total + known + fromPayments[type];
       }, 0);
       const earned = gross - (Number(sheet?.deductions) || 0) + extraEarned;
 
@@ -92,6 +94,8 @@ export function buildMonthlyLedger(staff, attendance = [], payroll = [], payment
         paid,
         due: earned - paid,
         sheet,
+        // What the figures are made of, for the salary statement.
+        parts: { gross, salaryPaid, sheetAdvance: advance - sum("advance"), fromPayments },
       };
     });
 }

@@ -1,13 +1,14 @@
 // Staff list, staff profile, attendance register and payroll.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Plus, HardHat, Pencil, ChevronRight, ArrowLeft, IndianRupee, Wallet, AlertCircle, CalendarCheck, CheckCheck, Check, Sparkles, UserPlus } from "lucide-react";
+import { Plus, HardHat, Pencil, ChevronRight, ArrowLeft, IndianRupee, Wallet, AlertCircle, CalendarCheck, CheckCheck, Check, Sparkles, UserPlus, FileDown } from "lucide-react";
 import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
 import { page } from "@/routes/root";
 import { PageHeader, TableCard, EmptyState, SearchField, StatCard } from "@/components/common/small";
 import StatusPill from "@/components/common/StatusPill";
 import DeleteButton from "@/components/common/DeleteButton";
+import SalaryStatementDialog from "@/components/staff/SalaryStatementDialog";
 import StaffDialog from "@/components/staff/StaffDialog";
 import { StaffAttendancePanel, StaffEarningsPanel, StaffLedger, StaffPaymentsPanel } from "@/components/staff/StaffPanels";
 import PayrollEditDialog from "@/components/payroll/PayrollEditDialog";
@@ -34,6 +35,7 @@ function StaffPage() {
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
+  const [statementOpen, setStatementOpen] = useState(false);
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return items;
@@ -48,7 +50,7 @@ function StaffPage() {
 
   return (
     <>
-      <PageHeader eyebrow="People" title="Staff" description="Fabricators, fitters, helpers and office team. Open anyone to see their attendance and dues." actions={<Button className="gap-1.5" onClick={add}><Plus className="h-4 w-4" /> Add staff</Button>} />
+      <PageHeader eyebrow="People" title="Staff" description="Fabricators, fitters, helpers and office team. Open anyone to see their attendance and dues." actions={<><Button variant="outline" className="gap-1.5" onClick={() => setStatementOpen(true)} disabled={!items.length}><FileDown className="h-4 w-4" /> Salary statements</Button><Button className="gap-1.5" onClick={add}><Plus className="h-4 w-4" /> Add staff</Button></>} />
       <div className="mb-5 flex flex-wrap items-center gap-x-8 gap-y-3">
         <div><p className="eyebrow">On rolls</p><p className="num font-display text-3xl">{active.length}</p></div>
         <div className="h-8 w-px bg-border" />
@@ -98,6 +100,7 @@ function StaffPage() {
           </table>
         )}
       </TableCard>
+      <SalaryStatementDialog open={statementOpen} onOpenChange={setStatementOpen} staff={items} />
       <StaffDialog open={open} onOpenChange={setOpen} record={editing} onSaved={reload} />
     </>
   );
@@ -112,6 +115,7 @@ function StaffProfilePage() {
   const [loading, setLoading] = useState(true);
   const [version, setVersion] = useState(0);
   const [editOpen, setEditOpen] = useState(false);
+  const [statementOpen, setStatementOpen] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -160,6 +164,7 @@ function StaffProfilePage() {
         actions={
           <>
             <Button asChild variant="outline" className="gap-1.5"><Link to="/staff"><ArrowLeft className="h-4 w-4" /> All staff</Link></Button>
+            <Button variant="outline" className="gap-1.5" onClick={() => setStatementOpen(true)}><FileDown className="h-4 w-4" /> Statement</Button>
             <Button variant="outline" className="gap-1.5" onClick={() => setEditOpen(true)}><Pencil className="h-4 w-4" /> Edit</Button>
             <DeleteButton entity="Staff" id={staff.id} label="staff member" description="Their attendance and payments stay in the register but the profile is removed." onDeleted={() => navigate({ to: "/staff" })} />
           </>
@@ -175,6 +180,7 @@ function StaffProfilePage() {
       <div className="mt-6"><StaffEarningsPanel staff={staff} earnings={earnings} onChanged={reloadEarnings} /></div>
       <div className="mt-6"><StaffAttendancePanel staff={staff} records={attendance} /></div>
       <div className="mt-6"><StaffPaymentsPanel staff={staff} payroll={payroll} payments={payments} onChanged={reloadPayments} /></div>
+      <SalaryStatementDialog open={statementOpen} onOpenChange={setStatementOpen} staff={[staff]} />
       <StaffDialog open={editOpen} onOpenChange={setEditOpen} record={staff} onSaved={() => setVersion((v) => v + 1)} />
     </>
   );

@@ -1045,7 +1045,7 @@ export async function editPayroll({ month, staff, allowances, overtime_amount, d
 export async function staffLedger({ staff }) {
   const s = await person(staff);
   const [att, pay, pmt, earn] = await Promise.all([E.Attendance.filter({ staff_id: s.id }, ALL), E.Payroll.filter({ staff_id: s.id }, ALL), E.StaffPayment.filter({ staff_id: s.id }, { ...ALL, sort: "-date" }), E.StaffEarning.filter({ staff_id: s.id }, { ...ALL, sort: "-date" })]);
-  const rows = buildMonthlyLedger(s, att, pay, pmt, earn).map(({ sheet, ...r }) => ({ ...r, payroll_status: sheet?.status || "none" }));
+  const rows = buildMonthlyLedger(s, att, pay, pmt, earn).map(({ sheet, parts, ...r }) => ({ ...r, payroll_status: sheet?.status || "none" }));
   return { staff: s.name, monthly_salary: n(s.monthly_salary), daily_wage: n(s.daily_wage), balance_due: rows.reduce((t, r) => t + r.due, 0), months: rows, extra_earnings: earn.map((e) => ({ id: e.id, date: e.date, month: e.month, type: e.type, amount: e.amount, hours: e.hours, notes: e.notes })), recent_payments: pmt.slice(0, 20).map((p) => ({ date: p.date, amount: p.amount, type: p.type, mode: p.mode, month: p.month })) };
 }
 
